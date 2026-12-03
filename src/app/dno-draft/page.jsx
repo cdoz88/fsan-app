@@ -1,5 +1,5 @@
-import { redirect } from 'next/navigation';
+import TvReceiverApp from '../../components/dno-draft/TvReceiverApp';
 
 export default function DnoDraftIndexPage() {
-  redirect('/tv');
+  return <TvReceiverApp />;
 }
