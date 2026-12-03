@@ -6,6 +6,7 @@ const RESTRICTED_STATES = ['WA', 'NV', 'MT', 'HI', 'ID', 'LA', 'AZ', 'IA'];
 export function middleware(request) {
   const url = request.nextUrl;
   const hostname = request.headers.get('host');
+  const cleanHost = hostname?.split(':')[0]?.toLowerCase();
 
   // Vercel automatically injects the ISO 3166-2 state code here (e.g., 'WA', 'NV')
   const userState = request.headers.get('x-vercel-ip-country-region');
@@ -16,10 +17,31 @@ export function middleware(request) {
     return NextResponse.redirect('https://draftnightout.com', 301);
   }
 
-  // 2. Production Domain Routing for Draft Night Out
+  // 2. Subdomain Routing for Live Draft Board (board.draftnightout.com -> /dno-draft)
   if (
-    hostname === 'draftnightout.com' ||
-    hostname === 'www.draftnightout.com'
+    cleanHost === 'board.draftnightout.com' ||
+    cleanHost === 'www.board.draftnightout.com'
+  ) {
+    // Allow shared /api routes (e.g. NextAuth session) to pass through without path rewrite
+    if (url.pathname.startsWith('/api')) {
+      return NextResponse.next();
+    }
+
+    // Redirect explicit /dno-draft path to the clean subdomain URL
+    if (url.pathname.startsWith('/dno-draft')) {
+      url.pathname = url.pathname.replace('/dno-draft', '') || '/';
+      return NextResponse.redirect(url);
+    }
+
+    // Invisibly rewrite clean URLs (e.g. / or /league-slug) to /dno-draft
+    url.pathname = `/dno-draft${url.pathname === '/' ? '' : url.pathname}`;
+    return NextResponse.rewrite(url);
+  }
+
+  // 3. Production Domain Routing for Draft Night Out
+  if (
+    cleanHost === 'draftnightout.com' ||
+    cleanHost === 'www.draftnightout.com'
   ) {
 
     // --- API ROUTE HANDLING & GEOFENCING ---
