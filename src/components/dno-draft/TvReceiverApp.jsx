@@ -18,7 +18,7 @@ export default function TvReceiverApp() {
   const [brandSettings, setBrandSettings] = useState(DEFAULT_BRAND_SETTINGS);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // 4-Digit Location PIN Keypad State
+  // 4-Digit Venue PIN Keypad State
   const [pinDigits, setPinDigits] = useState('');
   const [pinError, setPinError] = useState('');
 
@@ -126,7 +126,9 @@ export default function TvReceiverApp() {
 
     // Heartbeat every 25s for online status in /admin
     const hb = setInterval(() => {
-      setDoc(screenRef, { lastSeenAt: Date.now() }, { merge: true }).catch(() => {});
+      setDoc(screenRef, { lastSeenAt: Date.now() }, { merge: true }).catch(
+        () => {}
+      );
     }, 25000);
 
     return () => {
@@ -137,21 +139,27 @@ export default function TvReceiverApp() {
 
   // 5. Subscribe to Locations, Boards, and Global Brand Settings
   useEffect(() => {
-    const unsubLocs = onSnapshot(collection(db, COLLECTIONS.LOCATIONS), (snap) => {
-      const map = {};
-      snap.docs.forEach((d) => {
-        map[d.id] = { id: d.id, ...d.data() };
-      });
-      setLocationsById(map);
-    });
+    const unsubLocs = onSnapshot(
+      collection(db, COLLECTIONS.LOCATIONS),
+      (snap) => {
+        const map = {};
+        snap.docs.forEach((d) => {
+          map[d.id] = { id: d.id, ...d.data() };
+        });
+        setLocationsById(map);
+      }
+    );
 
-    const unsubBoards = onSnapshot(collection(db, COLLECTIONS.BOARDS), (snap) => {
-      const map = {};
-      snap.docs.forEach((d) => {
-        map[d.id] = { id: d.id, ...d.data() };
-      });
-      setBoardsById(map);
-    });
+    const unsubBoards = onSnapshot(
+      collection(db, COLLECTIONS.BOARDS),
+      (snap) => {
+        const map = {};
+        snap.docs.forEach((d) => {
+          map[d.id] = { id: d.id, ...d.data() };
+        });
+        setBoardsById(map);
+      }
+    );
 
     const unsubBrand = onSnapshot(
       doc(db, COLLECTIONS.CONFIG, COLLECTIONS.GLOBAL_BRAND_DOC),
@@ -181,11 +189,12 @@ export default function TvReceiverApp() {
       .sort((a, b) => (a.title || '').localeCompare(b.title || ''));
   }, [boardsById, location]);
 
-  const assignedBoard = screenDoc?.boardId ? boardsById[screenDoc.boardId] : null;
-  const isPickerMode =
-    Boolean(location) && Boolean(screenDoc?.pickerOpen);
+  const assignedBoard = screenDoc?.boardId
+    ? boardsById[screenDoc.boardId]
+    : null;
+  const isPickerMode = Boolean(location) && Boolean(screenDoc?.pickerOpen);
 
-  // Actions: Unlock Location via 4-Digit PIN
+  // Unlock Venue via 4-Digit PIN
   const attemptUnlockWithPin = useCallback(
     async (fourDigitCode) => {
       const match = Object.values(locationsById).find(
@@ -193,7 +202,7 @@ export default function TvReceiverApp() {
       );
 
       if (!match) {
-        setPinError('Invalid Location Code — Try Again');
+        setPinError('Invalid Venue Code — Try Again');
         setTimeout(() => {
           setPinDigits('');
           setPinError('');
@@ -238,7 +247,7 @@ export default function TvReceiverApp() {
     setPinDigits((prev) => prev.slice(0, -1));
   }, []);
 
-  // Actions: Select League Board or Go Back to League List
+  // Select League Board or Go Back to Venue League List
   const handleSelectBoardOnTv = async (board) => {
     if (!deviceId) return;
     const shouldAutoName =
@@ -295,7 +304,6 @@ export default function TvReceiverApp() {
   // Support physical TV remote number buttons + Back/Escape + Pointer wake
   useEffect(() => {
     const onKeyDown = (e) => {
-      // On PIN screen: listen for 0-9 and Backspace on remote
       if (!location) {
         if (/^[0-9]$/.test(e.key)) {
           e.preventDefault();
@@ -307,7 +315,6 @@ export default function TvReceiverApp() {
         return;
       }
 
-      // On active Draft Board / Curtain: wake the "<- Switch League" button, or go back on Escape/Backspace
       if (!isPickerMode) {
         wakeRemoteOverlay();
         if (e.key === 'Escape' || e.key === 'Backspace') {
@@ -347,11 +354,12 @@ export default function TvReceiverApp() {
     return <div className="min-h-screen bg-[#080c14]" />;
   }
 
-  const dnoLogo = brandSettings?.brandLogoUrl || '/images/dno/DNO-Logo_Logo.webp';
+  const dnoLogo =
+    brandSettings?.brandLogoUrl || '/images/dno/DNO-Logo_Logo.webp';
   const isIdentifying = (screenDoc.identifyUntil || 0) > nowMs;
 
   // ============================================================================
-  // VIEW 1: ENTER 4-DIGIT LOCATION PIN (On-Screen TV Remote Keypad)
+  // VIEW 1: ENTER 4-DIGIT VENUE PIN (On-Screen TV Remote Keypad)
   // ============================================================================
   if (!location) {
     return (
@@ -369,10 +377,9 @@ export default function TvReceiverApp() {
             Venue TV Setup
           </div>
           <h1 className="text-xl md:text-2xl font-black text-white mt-1">
-            Enter 4-Digit Location Code
+            Enter 4-Digit Venue Code
           </h1>
 
-          {/* 4-Slot Code Boxes */}
           <div className="grid grid-cols-4 gap-3 my-6">
             {[0, 1, 2, 3].map((idx) => {
               const char = pinDigits[idx] || '';
@@ -406,7 +413,6 @@ export default function TvReceiverApp() {
             </div>
           )}
 
-          {/* TV Remote Number Pad */}
           <div className="grid grid-cols-3 gap-2.5">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((num) => (
               <button
@@ -452,13 +458,12 @@ export default function TvReceiverApp() {
   }
 
   // ============================================================================
-  // VIEW 2: LOCATION LEAGUE PICKER (Staff Selects Which League Goes on This TV)
+  // VIEW 2: VENUE LEAGUE PICKER (Staff Picks Which Draft Board Goes on This TV)
   // ============================================================================
   if (isPickerMode) {
     return (
       <div className="min-h-screen bg-[#060911] text-white p-6 md:p-10 select-none">
         <div className="max-w-6xl mx-auto space-y-8">
-          {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-6">
             <div className="flex items-center gap-4">
               {dnoLogo && (
@@ -470,7 +475,7 @@ export default function TvReceiverApp() {
               )}
               <div>
                 <div className="text-xs font-black uppercase tracking-[0.22em] text-amber-400">
-                  Location Unlocked &bull; Code {location.locationPin}
+                  Venue Unlocked &bull; Code {location.locationPin}
                 </div>
                 <h1 className="text-2xl md:text-4xl font-black uppercase tracking-tight text-white">
                   {location.name} — Select League Board
@@ -483,18 +488,18 @@ export default function TvReceiverApp() {
               onClick={handleChangeLocationPin}
               className="px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 focus:ring-2 focus:ring-amber-400 focus:outline-none border border-slate-700 text-xs font-bold uppercase tracking-wider text-slate-300"
             >
-              Change Location Code
+              Change Venue Code
             </button>
           </div>
 
-          {/* Grid of Available Draft Boards for This Location */}
           {availableBoardsForLocation.length === 0 ? (
             <div className="p-12 rounded-3xl bg-slate-900/80 border border-slate-800 text-center space-y-3">
               <div className="text-lg font-bold text-slate-200">
                 No Draft Boards Assigned to {location.name} Yet
               </div>
               <p className="text-sm text-slate-400">
-                Select &ldquo;Venue Standby&rdquo; below and your admin can push a board remotely once created.
+                Select &ldquo;Venue Standby&rdquo; below and your admin can push
+                a board remotely once created.
               </p>
             </div>
           ) : (
@@ -512,22 +517,13 @@ export default function TvReceiverApp() {
                         : 'bg-slate-900/90 border-slate-800 hover:border-amber-400/80 hover:bg-slate-800/80'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2 mb-3">
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider ${
-                          b.sleeperDraftId
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-purple-500/20 text-purple-300'
-                        }`}
-                      >
-                        {b.sleeperDraftId ? 'Sleeper Connected' : 'Preview Board'}
-                      </span>
-                      {isCurrent && (
-                        <span className="text-[10px] font-black uppercase tracking-wider text-amber-400">
-                          Current
+                    {isCurrent && (
+                      <div className="mb-2">
+                        <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[10px] font-black uppercase tracking-wider">
+                          Currently Selected
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
 
                     <div className="text-xl md:text-2xl font-black text-white uppercase tracking-tight group-hover:text-amber-200 transition truncate">
                       {b.title}
@@ -536,8 +532,10 @@ export default function TvReceiverApp() {
                     <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between gap-2 text-xs text-slate-400">
                       <span className="truncate">
                         {b.sponsorName
-                          ? `${b.sponsorTagline || 'Presented By'} ${b.sponsorName}`
-                          : 'Tap OK to Display on This TV'}
+                          ? `${b.sponsorTagline || 'Presented By'} ${
+                              b.sponsorName
+                            }`
+                          : 'Click OK to Display on This TV'}
                       </span>
                       {b.sponsorLogoUrl && (
                         <img
@@ -553,7 +551,6 @@ export default function TvReceiverApp() {
             </div>
           )}
 
-          {/* Optional Standby Mode Card */}
           <div className="pt-2 flex justify-center">
             <button
               type="button"
@@ -569,8 +566,7 @@ export default function TvReceiverApp() {
   }
 
   // ============================================================================
-  // VIEW 3: ACTIVE DISPLAY (Countdown Curtain, Live Draft Board, or Venue Standby)
-  //         + Auto-Hiding "<- Switch League" TV Remote Button
+  // VIEW 3: ACTIVE DISPLAY + AUTO-HIDING "<- SWITCH LEAGUE" REMOTE BUTTON
   // ============================================================================
   const shouldShowCountdownCurtain =
     location &&
@@ -580,10 +576,14 @@ export default function TvReceiverApp() {
       (Number(location.revealAt) > 0 && nowMs < Number(location.revealAt)));
 
   return (
-    <div className={`relative min-h-screen ${showRemoteOverlay ? 'cursor-default' : 'cursor-none'}`}>
-      {/* Auto-Hiding "<- Switch League" Pill (Appears on any TV remote movement/key, hides after 6s) */}
+    <div
+      className={`relative min-h-screen ${
+        showRemoteOverlay ? 'cursor-default' : 'cursor-none'
+      }`}
+    >
+      {/* Auto-Hiding "<- Switch League" Button (Wakes on remote motion/keys, hides after 6s) */}
       <div
-        className={`fixed top-3 left-3 z-[55] transition-opacity duration-300 ${
+        className={`fixed top-2 left-2 z-[55] transition-opacity duration-300 ${
           showRemoteOverlay
             ? 'opacity-100 pointer-events-auto'
             : 'opacity-0 pointer-events-none'
@@ -592,7 +592,7 @@ export default function TvReceiverApp() {
         <button
           type="button"
           onClick={handleOpenLeaguePicker}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-950/90 hover:bg-amber-400 hover:text-slate-950 focus:bg-amber-400 focus:text-slate-950 focus:outline-none text-slate-200 border border-slate-700 shadow-2xl text-xs font-black uppercase tracking-wider backdrop-blur-md transition"
+          className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-950/90 hover:bg-amber-400 hover:text-slate-950 focus:bg-amber-400 focus:text-slate-950 focus:outline-none text-slate-200 border border-slate-700 shadow-2xl text-xs font-black uppercase tracking-wider backdrop-blur-md transition"
         >
           <span>← Switch League</span>
           <span className="text-[10px] opacity-70 font-semibold hidden sm:inline">
@@ -613,7 +613,7 @@ export default function TvReceiverApp() {
             </div>
             {location?.name && (
               <div className="text-xs font-extrabold uppercase tracking-wider mt-0.5">
-                Location: {location.name}
+                Venue: {location.name}
               </div>
             )}
           </div>
