@@ -21,7 +21,6 @@ export default function CountdownCurtain({
   const dnoLogo =
     brandSettings?.brandLogoUrl || '/images/dno/DNO-Logo_Logo.webp';
 
-  // Prefer Location sponsor logo if set; otherwise automatically show the assigned Board's sponsor logo
   const sponsorLogo =
     location?.locationSponsorLogoUrl || board?.sponsorLogoUrl || '';
   const sponsorName =
@@ -32,7 +31,7 @@ export default function CountdownCurtain({
     !location?.holdBeforeCountdown && remainingMs > 0 && remainingMs <= 10000;
 
   return (
-    <div className="relative min-h-screen w-full flex flex-col items-center justify-center bg-[#060911] text-white overflow-hidden p-8 select-none cursor-none">
+    <div className="relative min-h-screen w-full flex flex-col items-center justify-center bg-[#060911] text-white overflow-hidden p-8 select-none">
       {/* Stadium Radial Glow */}
       <div
         className="pointer-events-none absolute inset-0 opacity-45"

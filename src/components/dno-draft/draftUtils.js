@@ -8,32 +8,32 @@ export const COLLECTIONS = {
 
 export const POSITION_STYLES = {
   QB: {
-    cardBg: 'bg-rose-950/85 border-rose-500/60',
+    cardBg: 'bg-rose-950/90 border-rose-500/60',
     badge: 'bg-rose-500 text-white',
     glow: 'shadow-rose-500/25',
   },
   RB: {
-    cardBg: 'bg-emerald-950/85 border-emerald-500/60',
-    badge: 'bg-emerald-500 text-slate-950',
+    cardBg: 'bg-emerald-950/90 border-emerald-500/60',
+    badge: 'bg-emerald-400 text-slate-950',
     glow: 'shadow-emerald-500/25',
   },
   WR: {
-    cardBg: 'bg-sky-950/85 border-sky-500/60',
+    cardBg: 'bg-sky-950/90 border-sky-500/60',
     badge: 'bg-sky-400 text-slate-950',
     glow: 'shadow-sky-500/25',
   },
   TE: {
-    cardBg: 'bg-amber-950/85 border-amber-500/60',
+    cardBg: 'bg-amber-950/90 border-amber-500/60',
     badge: 'bg-amber-400 text-slate-950',
     glow: 'shadow-amber-500/25',
   },
   K: {
-    cardBg: 'bg-purple-950/85 border-purple-500/60',
+    cardBg: 'bg-purple-950/90 border-purple-500/60',
     badge: 'bg-purple-400 text-slate-950',
     glow: 'shadow-purple-500/25',
   },
   DEF: {
-    cardBg: 'bg-orange-950/85 border-orange-500/60',
+    cardBg: 'bg-orange-950/90 border-orange-500/60',
     badge: 'bg-orange-400 text-slate-950',
     glow: 'shadow-orange-500/25',
   },
@@ -62,12 +62,18 @@ export function getNflTeamLogoUrl(teamAbbr) {
   return `https://a.espncdn.com/i/teamlogos/nfl/500/${code}.png`;
 }
 
-export function getSleeperHeadshotUrl(playerId, position) {
+/**
+ * Sleeper serves transparent PNG cutouts on both `/thumb/{id}.jpg` and `/{id}.jpg`.
+ * Use `highRes = true` on the Spotlight modal for crisp full-size cutouts.
+ */
+export function getSleeperHeadshotUrl(playerId, position, highRes = false) {
   if (!playerId) return null;
   if (position === 'DEF' || isNaN(Number(playerId))) {
     return getNflTeamLogoUrl(playerId);
   }
-  return `https://sleepercdn.com/content/nfl/players/thumb/${playerId}.jpg`;
+  return highRes
+    ? `https://sleepercdn.com/content/nfl/players/${playerId}.jpg`
+    : `https://sleepercdn.com/content/nfl/players/thumb/${playerId}.jpg`;
 }
 
 export function slugify(input, fallback = 'item') {
@@ -80,7 +86,7 @@ export function slugify(input, fallback = 'item') {
   );
 }
 
-export function generatePairingCode() {
+export function generateFourDigitPin() {
   return String(Math.floor(1000 + Math.random() * 9000));
 }
 
@@ -156,6 +162,7 @@ export function createStarterLocation(overrides = {}) {
   return {
     id,
     name,
+    locationPin: overrides.locationPin || generateFourDigitPin(),
     welcomeHeadline: 'Welcome to Draft Night Out',
     welcomeSubheadline: 'Find your war room — draft boards unlock simultaneously at zero!',
     locationSponsorName: '',
@@ -176,6 +183,7 @@ export function createStarterBoard(overrides = {}) {
     id: overrides.id || slug,
     slug,
     title,
+    locationId: overrides.locationId ?? '',
     sleeperUrl: '',
     sleeperDraftId: '',
     sponsorName: '',
@@ -183,7 +191,7 @@ export function createStarterBoard(overrides = {}) {
     sponsorLogoUrl: '',
     bypassLocationCountdown: false,
     teamsCount: 12,
-    roundsCount: 15,
+    roundsCount: 10,
     draftType: 'snake',
     reversalRound: 0,
     demoPickCount: 6,
@@ -228,7 +236,7 @@ export function playPickChime() {
       osc.stop(now + idx * 0.09 + 0.6);
     });
   } catch {
-    // Ignore browser autoplay block on passive TVs without audio interaction
+    // Ignore autoplay restriction if TV hasn't had user interaction
   }
 }
 

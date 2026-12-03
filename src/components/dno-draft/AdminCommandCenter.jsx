@@ -17,6 +17,7 @@ import {
   DEMO_PLAYERS_POOL,
   createStarterLocation,
   createStarterBoard,
+  generateFourDigitPin,
   extractSleeperDraftId,
   slugify,
   compressImageToDataUrl,
@@ -39,6 +40,7 @@ import {
   Copy,
   ExternalLink,
   Settings,
+  ListChecks,
 } from 'lucide-react';
 
 export default function AdminCommandCenter() {
@@ -64,16 +66,12 @@ export default function AdminCommandCenter() {
   const [selectedLocationId, setSelectedLocationId] = useState('');
   const [selectedBoardId, setSelectedBoardId] = useState('');
 
-  // Pairing & Upload helpers
-  const [pairCodeInput, setPairCodeInput] = useState('');
-  const [pairNameInput, setPairNameInput] = useState('');
-  const [pairBoardId, setPairBoardId] = useState('');
-  const [pairFeedback, setPairFeedback] = useState('');
+  // Helpers
   const [uploadingKey, setUploadingKey] = useState('');
   const [copiedId, setCopiedId] = useState('');
   const [customRevealDateTime, setCustomRevealDateTime] = useState('');
 
-  // Verify WordPress Administrator Role via GraphQL (matches src/app/admin/ads/page.jsx)
+  // Verify WordPress Administrator Role via GraphQL (admin.fsan.com)
   useEffect(() => {
     async function verifyWpAdministrator() {
       if (status !== 'authenticated') {
@@ -81,7 +79,6 @@ export default function AdminCommandCenter() {
         return;
       }
 
-      // Fast check on session roles + live GraphQL check against admin.fsan.com
       const tokenRoles = (session?.user?.roles || []).map((r) =>
         String(r).toLowerCase()
       );
@@ -118,7 +115,6 @@ export default function AdminCommandCenter() {
     verifyWpAdministrator();
   }, [status, session]);
 
-  // Live clock for countdown status & TV online heartbeat indicators
   useEffect(() => {
     const t = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(t);
@@ -134,9 +130,20 @@ export default function AdminCommandCenter() {
         await setDoc(doc(db, COLLECTIONS.LOCATIONS, starter.id), starter);
         return;
       }
-      const list = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+
+      const list = [];
+      for (const d of snap.docs) {
+        const data = { id: d.id, ...d.data() };
+        // Backfill a 4-digit PIN on any existing Location created before this update
+        if (!data.locationPin) {
+          const pin = generateFourDigitPin();
+          data.locationPin = pin;
+          setDoc(doc(db, COLLECTIONS.LOCATIONS, d.id), { locationPin: pin }, { merge: true });
+        }
+        list.push(data);
+      }
+
+      list.sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
       setLocations(list);
       setSelectedLocationId((prev) =>
         prev && list.some((l) => l.id === prev) ? prev : list[0]?.id || ''
@@ -322,9 +329,11 @@ export default function AdminCommandCenter() {
   const activeBoard =
     boards.find((b) => b.id === selectedBoardId) || boards[0];
 
-  const unpairedScreens = screens.filter((s) => !s.paired);
   const locationScreens = screens.filter(
     (s) => s.paired && s.locationId === activeLocation?.id
+  );
+  const locationBoards = boards.filter(
+    (b) => !b.locationId || b.locationId === activeLocation?.id
   );
 
   // --- ACTIONS: LOCATIONS & COUNTDOWN ---
@@ -337,7 +346,7 @@ export default function AdminCommandCenter() {
   };
 
   const handleCreateLocation = async () => {
-    const name = prompt('Enter Location / Venue Name (e.g., Main Taproom, VIP Patio):');
+    const name = prompt('Enter Location / Venue Name (e.g., Main Taproom, Downtown Bar):');
     if (!name) return;
     const loc = createStarterLocation({ name });
     await setDoc(doc(db, COLLECTIONS.LOCATIONS, loc.id), loc);
@@ -346,7 +355,7 @@ export default function AdminCommandCenter() {
 
   const handleDeleteLocation = async (locId) => {
     if (locations.length <= 1) return;
-    if (!confirm('Delete this Location? Screens inside it will remain paired but unassigned.')) return;
+    if (!confirm('Delete this Location? Any TVs currently connected to it will return to the 4-digit PIN screen.')) return;
     await deleteDoc(doc(db, COLLECTIONS.LOCATIONS, locId));
   };
 
@@ -388,35 +397,7 @@ export default function AdminCommandCenter() {
     });
   };
 
-  // --- ACTIONS: PAIRING & SCREENS ---
-  const handlePairScreenByCode = async (e) => {
-    e.preventDefault();
-    if (!activeLocation) return;
-    const cleanCode = pairCodeInput.trim();
-    const match = screens.find((s) => String(s.pairingCode) === cleanCode);
-    if (!match) {
-      setPairFeedback(`No waiting TV found with code "${cleanCode}". Make sure /tv is open on the TV.`);
-      return;
-    }
-
-    await setDoc(
-      doc(db, COLLECTIONS.SCREENS, match.id),
-      {
-        paired: true,
-        name: pairNameInput.trim() || `Screen ${locationScreens.length + 1}`,
-        locationId: activeLocation.id,
-        boardId: pairBoardId || boards[0]?.id || '',
-        updatedAt: Date.now(),
-      },
-      { merge: true }
-    );
-
-    setPairCodeInput('');
-    setPairNameInput('');
-    setPairFeedback('TV paired & live!');
-    setTimeout(() => setPairFeedback(''), 3000);
-  };
-
+  // --- ACTIONS: REMOTE TV MANAGEMENT ---
   const updateScreen = async (screenId, patch) => {
     await setDoc(doc(db, COLLECTIONS.SCREENS, screenId), patch, { merge: true });
   };
@@ -425,16 +406,21 @@ export default function AdminCommandCenter() {
     await updateScreen(screenId, { identifyUntil: Date.now() + 6000 });
   };
 
+  const handleSendToLeaguePicker = async (screenId) => {
+    await updateScreen(screenId, { pickerOpen: true });
+  };
+
   const handleRemoteReloadScreen = async (screen) => {
     await updateScreen(screen.id, { reloadNonce: (screen.reloadNonce || 0) + 1 });
   };
 
-  const handleUnpairScreen = async (screenId) => {
-    if (!confirm('Unpair this TV screen? It will return to its 4-digit pairing code screen.')) return;
+  const handleDisconnectScreen = async (screenId) => {
+    if (!confirm('Disconnect this TV? It will return to the 4-digit Location Code screen.')) return;
     await updateScreen(screenId, {
       paired: false,
       locationId: '',
       boardId: '',
+      pickerOpen: true,
     });
   };
 
@@ -447,16 +433,18 @@ export default function AdminCommandCenter() {
     );
   };
 
-  const handleCreateBoard = async () => {
+  const handleCreateBoard = async (defaultLocationId = '') => {
     const idx = boards.length + 1;
     const fresh = createStarterBoard({
       id: `board-${Date.now().toString(36)}`,
       title: `League Board ${idx}`,
       slug: `league-${idx}`,
+      locationId: defaultLocationId,
       demoPickCount: 0,
     });
     await setDoc(doc(db, COLLECTIONS.BOARDS, fresh.id), fresh);
     setSelectedBoardId(fresh.id);
+    setActiveTab('boards');
   };
 
   const handleDeleteBoard = async (boardId) => {
@@ -486,7 +474,7 @@ export default function AdminCommandCenter() {
                 DNO Signage & Draft Command Center
               </h1>
               <p className="text-[11px] text-slate-400">
-                TV Receiver URL: <span className="font-mono text-amber-300">/tv</span> &bull; Logged in as {session?.user?.name || session?.user?.email}
+                Smart TV URL: <span className="font-mono text-amber-300">board.draftnightout.com</span> &bull; Logged in as {session?.user?.name || session?.user?.email}
               </p>
             </div>
           </div>
@@ -501,7 +489,7 @@ export default function AdminCommandCenter() {
               }`}
             >
               <MapPin className="w-4 h-4" />
-              Locations & Screens ({screens.filter((s) => s.paired).length})
+              Locations & TVs ({screens.filter((s) => s.paired).length})
             </button>
 
             <button
@@ -541,7 +529,7 @@ export default function AdminCommandCenter() {
 
       <main className="max-w-7xl mx-auto p-6">
         {/* =========================================================
-            TAB 1: LOCATIONS, PRE-DRAFT COUNTDOWN & TV SCREENS
+            TAB 1: LOCATIONS, 4-DIGIT VENUE PIN, COUNTDOWN & TV LIST
            ========================================================= */}
         {activeTab === 'locations' && activeLocation && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -575,14 +563,19 @@ export default function AdminCommandCenter() {
                           : 'bg-slate-900/70 border-slate-800 hover:border-slate-700'
                       }`}
                     >
-                      <div className="font-bold text-sm text-white truncate">
-                        {loc.name}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-white truncate">
+                          {loc.name}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 font-mono font-black text-xs text-amber-300">
+                          {loc.locationPin}
+                        </span>
                       </div>
-                      <div className="text-xs text-slate-400 mt-1 flex items-center justify-between">
-                        <span>{count} Paired TVs</span>
+                      <div className="text-xs text-slate-400 mt-1.5 flex items-center justify-between">
+                        <span>{count} Connected TVs</span>
                         {loc.countdownEnabled && (
                           <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold uppercase">
-                            Curtain Active
+                            Curtain On
                           </span>
                         )}
                       </div>
@@ -590,72 +583,83 @@ export default function AdminCommandCenter() {
                   );
                 })}
               </div>
-
-              {/* Detected Unpaired TVs Helper */}
-              {unpairedScreens.length > 0 && (
-                <div className="p-4 rounded-xl bg-amber-950/25 border border-amber-500/30 space-y-2">
-                  <div className="text-xs font-black uppercase tracking-wider text-amber-300">
-                    Waiting TVs Detected ({unpairedScreens.length})
-                  </div>
-                  <p className="text-[11px] text-slate-400">
-                    Click a code below to auto-fill the pairing box:
-                  </p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {unpairedScreens.map((u) => (
-                      <button
-                        key={u.id}
-                        type="button"
-                        onClick={() => setPairCodeInput(String(u.pairingCode))}
-                        className="px-2.5 py-1 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 font-mono font-black text-xs text-amber-200"
-                      >
-                        {u.pairingCode}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </aside>
 
-            {/* Right Main Column: Location Countdown Curtain + Screens Table */}
+            {/* Right Main Column */}
             <div className="lg:col-span-9 space-y-6">
-              {/* Location Header & Pre-Draft Countdown Controller */}
+              {/* Location Header + 4-Digit Venue PIN Card */}
               <section className="bg-[#0f172a] border border-slate-800 rounded-2xl p-6 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-                  <div className="flex items-center gap-3 flex-1 min-w-[220px]">
-                    <input
-                      type="text"
-                      value={activeLocation.name || ''}
-                      onChange={(e) =>
-                        updateLocation(activeLocation.id, { name: e.target.value })
-                      }
-                      className="text-xl font-black bg-transparent border-b border-transparent hover:border-slate-700 focus:border-amber-400 outline-none text-white"
-                    />
-                    <span
-                      className={`px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider ${
-                        isLocationCurtainLive
-                          ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                          : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                      }`}
-                    >
-                      {isLocationCurtainLive
-                        ? activeLocation.holdBeforeCountdown
-                          ? 'Showing Welcome Hold Screen'
-                          : `Counting Down (${Math.max(
-                              0,
-                              Math.ceil((activeLocation.revealAt - nowMs) / 1000)
-                            )}s left)`
-                        : 'TVs Showing Individual Draft Boards'}
-                    </span>
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-5">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="text"
+                        value={activeLocation.name || ''}
+                        onChange={(e) =>
+                          updateLocation(activeLocation.id, { name: e.target.value })
+                        }
+                        className="text-xl md:text-2xl font-black bg-transparent border-b border-transparent hover:border-slate-700 focus:border-amber-400 outline-none text-white"
+                      />
+                      <span
+                        className={`px-3 py-1 rounded-full text-[11px] font-black uppercase tracking-wider ${
+                          isLocationCurtainLive
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                        }`}
+                      >
+                        {isLocationCurtainLive
+                          ? activeLocation.holdBeforeCountdown
+                            ? 'Showing Welcome Hold Screen'
+                            : `Counting Down (${Math.max(
+                                0,
+                                Math.ceil((activeLocation.revealAt - nowMs) / 1000)
+                              )}s left)`
+                          : 'TVs Showing Individual Draft Boards'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">
+                      {locationBoards.length} Draft Boards available in this Location&apos;s TV menu
+                    </p>
                   </div>
 
-                  {locations.length > 1 && (
+                  {/* 4-Digit Location PIN Box */}
+                  <div className="flex items-center gap-3 bg-slate-950/90 border border-amber-400/40 rounded-2xl px-4 py-2.5">
+                    <div>
+                      <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+                        4-Digit Venue TV Code
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={4}
+                        value={activeLocation.locationPin || ''}
+                        onChange={(e) => {
+                          const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
+                          updateLocation(activeLocation.id, { locationPin: digits });
+                        }}
+                        className="w-24 bg-transparent font-mono text-2xl font-black tracking-[0.2em] text-white focus:outline-none"
+                      />
+                    </div>
                     <button
-                      onClick={() => handleDeleteLocation(activeLocation.id)}
-                      className="text-xs text-rose-400 hover:text-rose-300 font-bold inline-flex items-center gap-1"
+                      type="button"
+                      onClick={() => {
+                        const msg = `Draft Night Out TV Setup (${activeLocation.name}):\n1. Open browser on each TV to ${window.location.origin}\n2. Enter Location Code: ${activeLocation.locationPin}\n3. Select the League Board for that screen!`;
+                        navigator.clipboard.writeText(msg);
+                        setCopiedId(`loc-${activeLocation.id}`);
+                        setTimeout(() => setCopiedId(''), 2200);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black uppercase tracking-wider"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Delete Location
+                      {copiedId === `loc-${activeLocation.id}` ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" /> Copied!
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" /> Copy TV Instructions
+                        </>
+                      )}
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 {/* Synchronized Countdown Action Buttons */}
@@ -763,98 +767,77 @@ export default function AdminCommandCenter() {
                       className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
                     />
                   </div>
-                  <div className="md:col-span-2 flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                    <input
-                      type="text"
-                      value={activeLocation.locationSponsorLogoUrl || ''}
-                      onChange={(e) =>
-                        updateLocation(activeLocation.id, {
-                          locationSponsorLogoUrl: e.target.value,
-                        })
-                      }
-                      placeholder="Location Countdown Sponsor Logo URL (Leave blank to auto-use each board's own sponsor logo)"
-                      className="flex-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
-                    />
-                    <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white cursor-pointer shrink-0">
-                      <Upload className="w-3.5 h-3.5" />
-                      {uploadingKey === 'loc-sponsor' ? 'Uploading...' : 'Upload Sponsor'}
+                  <div className="md:col-span-2 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                    <div className="flex flex-1 w-full items-center gap-3">
                       <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
+                        type="text"
+                        value={activeLocation.locationSponsorLogoUrl || ''}
                         onChange={(e) =>
-                          uploadLogoFile(e.target.files?.[0], 'loc-sponsor', (url) =>
-                            updateLocation(activeLocation.id, {
-                              locationSponsorLogoUrl: url,
-                            })
-                          )
+                          updateLocation(activeLocation.id, {
+                            locationSponsorLogoUrl: e.target.value,
+                          })
                         }
+                        placeholder="Location Countdown Sponsor Logo URL (Leave blank to auto-use each board's own sponsor logo)"
+                        className="flex-1 w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-xs text-white"
                       />
-                    </label>
+                      <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-bold text-white cursor-pointer shrink-0">
+                        <Upload className="w-3.5 h-3.5" />
+                        {uploadingKey === 'loc-sponsor' ? 'Uploading...' : 'Upload Sponsor'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) =>
+                            uploadLogoFile(e.target.files?.[0], 'loc-sponsor', (url) =>
+                              updateLocation(activeLocation.id, {
+                                locationSponsorLogoUrl: url,
+                              })
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    {locations.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteLocation(activeLocation.id)}
+                        className="text-xs text-rose-400 hover:text-rose-300 font-bold inline-flex items-center gap-1 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Delete Venue
+                      </button>
+                    )}
                   </div>
                 </div>
               </section>
 
-              {/* Pair a New Smart TV into this Location */}
-              <section className="bg-[#0f172a] border border-slate-800 rounded-2xl p-6 space-y-4">
-                <h2 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
-                  <Tv className="w-4 h-4 text-emerald-400" />
-                  Pair Smart TV to {activeLocation.name}
-                </h2>
-                <form
-                  onSubmit={handlePairScreenByCode}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-3"
-                >
-                  <input
-                    type="text"
-                    required
-                    maxLength={6}
-                    value={pairCodeInput}
-                    onChange={(e) => setPairCodeInput(e.target.value)}
-                    placeholder="4-Digit TV Code"
-                    className="sm:col-span-3 rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2.5 text-sm font-mono font-bold text-white"
-                  />
-                  <input
-                    type="text"
-                    value={pairNameInput}
-                    onChange={(e) => setPairNameInput(e.target.value)}
-                    placeholder="Screen Name (e.g., Patio TV 2)"
-                    className="sm:col-span-4 rounded-xl bg-slate-900 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
-                  />
-                  <select
-                    value={pairBoardId || boards[0]?.id || ''}
-                    onChange={(e) => setPairBoardId(e.target.value)}
-                    className="sm:col-span-3 rounded-xl bg-slate-900 border border-slate-700 px-3 py-2.5 text-sm text-white"
-                  >
-                    {boards.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.title}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="submit"
-                    className="sm:col-span-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black uppercase text-xs py-2.5"
-                  >
-                    Pair TV
-                  </button>
-                </form>
-                {pairFeedback && (
-                  <p className="text-xs font-bold text-amber-300">{pairFeedback}</p>
-                )}
-              </section>
-
-              {/* Paired TVs in this Location */}
+              {/* Connected TVs in This Location */}
               <section className="bg-[#0f172a] border border-slate-800 rounded-2xl overflow-hidden">
-                <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-                  <h3 className="text-sm font-black uppercase tracking-wider text-white">
-                    Paired Screens in {activeLocation.name} ({locationScreens.length})
-                  </h3>
+                <div className="px-6 py-4 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Tv className="w-4 h-4 text-emerald-400" />
+                    <h3 className="text-sm font-black uppercase tracking-wider text-white">
+                      Connected TVs in {activeLocation.name} ({locationScreens.length})
+                    </h3>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleCreateBoard(activeLocation.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Draft Board to {activeLocation.name}
+                  </button>
                 </div>
 
                 {locationScreens.length === 0 ? (
-                  <div className="p-10 text-center text-sm text-slate-500">
-                    No screens paired to this location yet. Open <strong className="text-slate-300">/tv</strong> on any Smart TV and enter its 4-digit code above.
+                  <div className="p-10 text-center space-y-2">
+                    <div className="text-sm font-bold text-slate-300">
+                      No TVs have entered code <span className="font-mono text-amber-300">{activeLocation.locationPin}</span> yet.
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      As bar staff enter the 4-digit code on each TV and pick their league, every screen will appear here automatically for remote monitoring and control.
+                    </p>
                   </div>
                 ) : (
                   <div className="divide-y divide-slate-800">
@@ -877,41 +860,52 @@ export default function AdminCommandCenter() {
                                 type="text"
                                 value={scr.name || ''}
                                 onChange={(e) =>
-                                  updateScreen(scr.id, { name: e.target.value })
+                                  updateScreen(scr.id, {
+                                    name: e.target.value,
+                                    autoNamed: false,
+                                  })
                                 }
                                 className="font-bold text-sm text-white bg-transparent border-b border-transparent hover:border-slate-700 focus:border-amber-400 outline-none"
                               />
                               <div className="text-[11px] text-slate-500">
-                                {isOnline ? 'Online now' : 'Offline'} &bull; Code {scr.pairingCode}
+                                {isOnline ? 'Online now' : 'Offline'}
+                                {scr.pickerOpen ? ' • Currently on League Menu' : ''}
                               </div>
                             </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-2.5">
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs text-slate-400 font-semibold">
-                                Assigned Board:
-                              </span>
-                              <select
-                                value={scr.boardId || ''}
-                                onChange={(e) =>
-                                  updateScreen(scr.id, { boardId: e.target.value })
-                                }
-                                className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs font-bold text-white"
-                              >
-                                <option value="">-- Standby --</option>
-                                {boards.map((b) => (
-                                  <option key={b.id} value={b.id}>
-                                    {b.title}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <select
+                              value={scr.boardId || ''}
+                              onChange={(e) =>
+                                updateScreen(scr.id, {
+                                  boardId: e.target.value,
+                                  pickerOpen: false,
+                                })
+                              }
+                              className="rounded-lg bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs font-bold text-white"
+                            >
+                              <option value="">-- Venue Standby --</option>
+                              {locationBoards.map((b) => (
+                                <option key={b.id} value={b.id}>
+                                  {b.title}
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSendToLeaguePicker(scr.id)}
+                              title="Show the League Selection List on this TV"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-sky-300"
+                            >
+                              <ListChecks className="w-3.5 h-3.5" /> League List
+                            </button>
 
                             <button
                               type="button"
                               onClick={() => handleIdentifyScreen(scr.id)}
-                              title="Flash screen name on physical TV for 6s"
+                              title="Flash TV name on physical screen for 6s"
                               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-bold text-amber-300"
                             >
                               <Eye className="w-3.5 h-3.5" /> Identify
@@ -928,9 +922,9 @@ export default function AdminCommandCenter() {
 
                             <button
                               type="button"
-                              onClick={() => handleUnpairScreen(scr.id)}
+                              onClick={() => handleDisconnectScreen(scr.id)}
                               className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-950/50"
-                              title="Unpair TV"
+                              title="Disconnect TV"
                             >
                               <Trash2 className="w-4 h-4" />
                             </button>
@@ -946,7 +940,7 @@ export default function AdminCommandCenter() {
         )}
 
         {/* =========================================================
-            TAB 2: DRAFT BOARDS, SLEEPER URLS & PER-BOARD SPONSORS
+            TAB 2: DRAFT BOARDS, LOCATION ASSIGNMENT & SPONSORS
            ========================================================= */}
         {activeTab === 'boards' && activeBoard && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -956,7 +950,7 @@ export default function AdminCommandCenter() {
                   All Draft Boards
                 </span>
                 <button
-                  onClick={handleCreateBoard}
+                  onClick={() => handleCreateBoard('')}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black"
                 >
                   <Plus className="w-3.5 h-3.5" /> New Board
@@ -966,6 +960,7 @@ export default function AdminCommandCenter() {
               <div className="space-y-2">
                 {boards.map((b) => {
                   const isSel = b.id === activeBoard.id;
+                  const assignedLoc = locations.find((l) => l.id === b.locationId);
                   return (
                     <div
                       key={b.id}
@@ -991,8 +986,10 @@ export default function AdminCommandCenter() {
                         </span>
                       </div>
                       <div className="text-xs text-slate-400 mt-1 flex items-center justify-between">
-                        <span className="font-mono">/{b.slug}</span>
-                        {b.sponsorName && <span>Sponsor: {b.sponsorName}</span>}
+                        <span>
+                          {assignedLoc ? `📍 ${assignedLoc.name}` : '🌎 All Locations'}
+                        </span>
+                        {b.sponsorName && <span>{b.sponsorName}</span>}
                       </div>
                     </div>
                   );
@@ -1007,7 +1004,7 @@ export default function AdminCommandCenter() {
                     {activeBoard.title}
                   </h2>
                   <p className="text-xs text-slate-400">
-                    All edits sync live to any TV assigned to this board.
+                    All edits sync live to any TV displaying this board.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -1052,7 +1049,7 @@ export default function AdminCommandCenter() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1">
                     Draft Board Display Title
@@ -1066,6 +1063,27 @@ export default function AdminCommandCenter() {
                     className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
                   />
                 </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-300 mb-1">
+                    Venue / Location Menu
+                  </label>
+                  <select
+                    value={activeBoard.locationId || ''}
+                    onChange={(e) =>
+                      updateBoard(activeBoard.id, { locationId: e.target.value })
+                    }
+                    className="w-full rounded-lg bg-slate-900 border border-slate-700 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="">All Locations (Global)</option>
+                    {locations.map((loc) => (
+                      <option key={loc.id} value={loc.id}>
+                        {loc.name} (Code {loc.locationPin})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div>
                   <label className="block text-xs font-bold text-slate-300 mb-1">
                     Direct Share URL Slug
@@ -1331,7 +1349,7 @@ export default function AdminCommandCenter() {
                   Play Broadcast Chime on New Picks
                 </div>
                 <div className="text-xs text-slate-400">
-                  Plays a subtle 3-note chime when *"The Pick Is In!"* spotlight appears.
+                  Plays a subtle 3-note chime when &ldquo;The Pick Is In!&rdquo; spotlight appears.
                 </div>
               </div>
               <input
