@@ -1,44 +1,45 @@
+export const COLLECTIONS = {
+  LOCATIONS: 'dno_locations',
+  SCREENS: 'dno_screens',
+  BOARDS: 'dno_draft_boards',
+  CONFIG: 'dno_draft_config',
+  GLOBAL_BRAND_DOC: 'global_brand',
+};
+
 export const POSITION_STYLES = {
   QB: {
     cardBg: 'bg-rose-950/85 border-rose-500/60',
     badge: 'bg-rose-500 text-white',
-    accent: '#f43f5e',
     glow: 'shadow-rose-500/25',
   },
   RB: {
     cardBg: 'bg-emerald-950/85 border-emerald-500/60',
     badge: 'bg-emerald-500 text-slate-950',
-    accent: '#10b981',
     glow: 'shadow-emerald-500/25',
   },
   WR: {
     cardBg: 'bg-sky-950/85 border-sky-500/60',
     badge: 'bg-sky-400 text-slate-950',
-    accent: '#38bdf8',
     glow: 'shadow-sky-500/25',
   },
   TE: {
     cardBg: 'bg-amber-950/85 border-amber-500/60',
     badge: 'bg-amber-400 text-slate-950',
-    accent: '#fbbf24',
     glow: 'shadow-amber-500/25',
   },
   K: {
     cardBg: 'bg-purple-950/85 border-purple-500/60',
     badge: 'bg-purple-400 text-slate-950',
-    accent: '#c084fc',
     glow: 'shadow-purple-500/25',
   },
   DEF: {
     cardBg: 'bg-orange-950/85 border-orange-500/60',
     badge: 'bg-orange-400 text-slate-950',
-    accent: '#fb923c',
     glow: 'shadow-orange-500/25',
   },
   DEFAULT: {
     cardBg: 'bg-slate-800/90 border-slate-600/60',
     badge: 'bg-slate-400 text-slate-950',
-    accent: '#94a3b8',
     glow: 'shadow-slate-500/20',
   },
 };
@@ -69,14 +70,18 @@ export function getSleeperHeadshotUrl(playerId, position) {
   return `https://sleepercdn.com/content/nfl/players/thumb/${playerId}.jpg`;
 }
 
-export function slugifyBoardName(input) {
+export function slugify(input, fallback = 'item') {
   return (
     String(input || '')
       .toLowerCase()
       .trim()
       .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'main-board'
+      .replace(/^-+|-+$/g, '') || fallback
   );
+}
+
+export function generatePairingCode() {
+  return String(Math.floor(1000 + Math.random() * 9000));
 }
 
 export function extractSleeperDraftId(rawInput) {
@@ -93,34 +98,23 @@ export function extractSleeperDraftId(rawInput) {
   return '';
 }
 
-/**
- * Determines whether a round runs right-to-left (reversed) based on
- * snake vs linear and 3rd-round reversal (reversal_round === 3).
- */
 export function isRoundReversed(round, draftType = 'snake', reversalRound = 0) {
   if (draftType === 'linear') return false;
   if (Number(reversalRound) === 3) {
     if (round === 1) return false;
     if (round === 2) return true;
-    // Round 3 stays R->L, Round 4 goes L->R, alternating from there
     return round % 2 === 1;
   }
   return round % 2 === 0;
 }
 
-/**
- * Returns 1-based column (draft slot) for a given 1-based overall pick number.
- */
 export function getColumnForOverallPick(overallPick, numTeams, draftType = 'snake', reversalRound = 0) {
   const round = Math.ceil(overallPick / numTeams);
-  const indexInRound = (overallPick - 1) % numTeams; // 0 .. numTeams-1
+  const indexInRound = (overallPick - 1) % numTeams;
   const reversed = isRoundReversed(round, draftType, reversalRound);
   return reversed ? numTeams - indexInRound : indexInRound + 1;
 }
 
-/**
- * Formats round + pick into standard fantasy notation (e.g., 1.01, 2.12).
- */
 export function formatPickLabel(round, pickInRound) {
   return `${round}.${String(pickInRound).padStart(2, '0')}`;
 }
@@ -128,8 +122,8 @@ export function formatPickLabel(round, pickInRound) {
 export const DEFAULT_BRAND_SETTINGS = {
   brandName: 'Draft Night Out',
   brandLogoUrl: '/images/dno/DNO-Logo_Logo.webp',
-  cornerPosition: 'bottom-right', // 'bottom-right' | 'bottom-left' | 'top-left'
-  cardDensity: 'comfortable', // 'compact' | 'comfortable' | 'spacious'
+  cornerPosition: 'bottom-right',
+  cardDensity: 'comfortable',
   soundEnabled: true,
 };
 
@@ -154,24 +148,40 @@ export const DEMO_PLAYERS_POOL = [
   { player_id: '11564', first_name: 'Jayden', last_name: 'Daniels', position: 'QB', team: 'WAS' },
   { player_id: '8146', first_name: 'Garrett', last_name: 'Wilson', position: 'WR', team: 'NYJ' },
   { player_id: '8150', first_name: 'Kyren', last_name: 'Williams', position: 'RB', team: 'LAR' },
-  { player_id: '4034', first_name: 'Christian', last_name: 'McCaffrey', position: 'RB', team: 'SF' },
-  { player_id: '6813', first_name: 'Jonathan', last_name: 'Taylor', position: 'RB', team: 'IND' },
-  { player_id: '8138', first_name: 'Trey', last_name: 'McBride', position: 'TE', team: 'ARI' },
-  { player_id: '5859', first_name: 'A.J.', last_name: 'Brown', position: 'WR', team: 'PHI' },
 ];
+
+export function createStarterLocation(overrides = {}) {
+  const name = overrides.name || 'Main Event Venue';
+  const id = overrides.id || `${slugify(name, 'location')}-${Math.floor(100 + Math.random() * 900)}`;
+  return {
+    id,
+    name,
+    welcomeHeadline: 'Welcome to Draft Night Out',
+    welcomeSubheadline: 'Find your war room — draft boards unlock simultaneously at zero!',
+    locationSponsorName: '',
+    locationSponsorLogoUrl: '',
+    countdownEnabled: false,
+    holdBeforeCountdown: false,
+    revealAt: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    ...overrides,
+  };
+}
 
 export function createStarterBoard(overrides = {}) {
   const title = overrides.title || 'Main Stage League';
-  const slug = slugifyBoardName(overrides.slug || title);
+  const slug = slugify(overrides.slug || title, 'main-board');
   return {
-    id: slug,
+    id: overrides.id || slug,
     slug,
     title,
     sleeperUrl: '',
     sleeperDraftId: '',
-    sponsorName: 'Presenting Sponsor',
+    sponsorName: '',
     sponsorTagline: 'Presented By',
     sponsorLogoUrl: '',
+    bypassLocationCountdown: false,
     teamsCount: 12,
     roundsCount: 15,
     draftType: 'snake',
@@ -196,9 +206,6 @@ export function createStarterBoard(overrides = {}) {
   };
 }
 
-/**
- * Plays a subtle broadcast two-tone chime when a new pick arrives.
- */
 export function playPickChime() {
   if (typeof window === 'undefined') return;
   try {
@@ -207,37 +214,31 @@ export function playPickChime() {
     const ctx = new AudioCtx();
     const now = ctx.currentTime;
 
-    const notes = [523.25, 659.25, 783.99]; // C5 - E5 - G5 broadcast triad
-    notes.forEach((freq, idx) => {
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, now + idx * 0.09);
-
       gain.gain.setValueAtTime(0.001, now + idx * 0.09);
       gain.gain.exponentialRampToValueAtTime(0.16, now + idx * 0.09 + 0.03);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.09 + 0.55);
-
       osc.connect(gain);
       gain.connect(ctx.destination);
       osc.start(now + idx * 0.09);
       osc.stop(now + idx * 0.09 + 0.6);
     });
   } catch {
-    // Ignore autoplay restriction errors until user interacts with page
+    // Ignore browser autoplay block on passive TVs without audio interaction
   }
 }
 
-/**
- * Compresses an uploaded image File into a clean Data URL fallback if Firebase Storage rules reject client uploads.
- */
-export function compressImageToDataUrl(file, maxWidth = 600) {
+export function compressImageToDataUrl(file, maxWidth = 560) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
+    reader.onerror = () => reject(new Error('Failed to read file'));
     reader.onload = (e) => {
       const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
+      img.onerror = () => reject(new Error('Invalid image'));
       img.onload = () => {
         const scale = Math.min(1, maxWidth / img.width);
         const canvas = document.createElement('canvas');

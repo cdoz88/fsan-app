@@ -6,7 +6,7 @@ import {
   getSleeperHeadshotUrl,
 } from './draftUtils';
 
-export default function PickSpotlightModal({ spotlight, onDismiss }) {
+export default function PickSpotlightModal({ spotlight }) {
   if (!spotlight) return null;
 
   const posStyle =
@@ -15,14 +15,10 @@ export default function PickSpotlightModal({ spotlight, onDismiss }) {
   const headshot = getSleeperHeadshotUrl(spotlight.playerId, spotlight.position);
 
   return (
-    <div
-      onClick={onDismiss}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 cursor-pointer animate-fadeIn"
-    >
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4 pointer-events-none">
       <div
         className={`relative overflow-hidden w-full max-w-xl rounded-3xl border-2 p-6 md:p-8 shadow-2xl ${posStyle.cardBg}`}
       >
-        {/* Giant NFL Team Watermark */}
         {teamLogo && (
           <img
             src={teamLogo}
@@ -51,7 +47,7 @@ export default function PickSpotlightModal({ spotlight, onDismiss }) {
               <div className="w-24 h-24 md:w-28 md:h-28 rounded-2xl bg-slate-950/70 border border-white/20 overflow-hidden shrink-0 flex items-center justify-center">
                 <img
                   src={headshot}
-                  alt={`${spotlight.firstName} ${spotlight.lastName}`}
+                  alt=""
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
                   }}
@@ -82,11 +78,8 @@ export default function PickSpotlightModal({ spotlight, onDismiss }) {
             </div>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-white/15 flex items-center justify-between text-xs md:text-sm text-slate-200">
-            <span>
-              Drafted by <strong className="text-white">{spotlight.teamName}</strong>
-            </span>
-            <span className="text-white/60 text-xs">Click anywhere to dismiss</span>
+          <div className="mt-6 pt-4 border-t border-white/15 text-sm text-slate-200">
+            Selected by <strong className="text-white">{spotlight.teamName}</strong>
           </div>
         </div>
       </div>

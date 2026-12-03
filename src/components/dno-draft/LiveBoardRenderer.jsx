@@ -1,33 +1,15 @@
 'use client';
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
 import {
-  collection,
-  doc,
-  onSnapshot,
-  setDoc,
-  deleteDoc,
-} from 'firebase/firestore';
-import { db } from '../../lib/firebase';
-import {
-  DEFAULT_BRAND_SETTINGS,
   DEMO_PLAYERS_POOL,
-  createStarterBoard,
-  slugifyBoardName,
   getColumnForOverallPick,
   formatPickLabel,
   playPickChime,
 } from './draftUtils';
 import BoardGrid from './BoardGrid';
 import PickSpotlightModal from './PickSpotlightModal';
-import SettingsDrawer from './SettingsDrawer';
 
-const BOARDS_COLLECTION = 'dno_draft_boards';
-const CONFIG_COLLECTION = 'dno_draft_config';
-const GLOBAL_BRAND_DOC = 'global_brand';
-
-// Lightweight IndexedDB cache for Sleeper's NFL players dictionary
 let memoryPlayersCache = null;
 
 async function loadSleeperPlayersMap() {
@@ -78,28 +60,14 @@ async function loadSleeperPlayersMap() {
 
     memoryPlayersCache = slimMap;
     const tx = idb.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(
-      { savedAt: Date.now(), map: slimMap },
-      'nfl_players_v1'
-    );
+    tx.objectStore(STORE_NAME).put({ savedAt: Date.now(), map: slimMap }, 'nfl_players_v1');
     return slimMap;
   } catch {
     return {};
   }
 }
 
-export default function DraftBoardApp({ initialSlug = null }) {
-  const router = useRouter();
-
-  const [boards, setBoards] = useState([]);
-  const [boardsLoaded, setBoardsLoaded] = useState(false);
-  const [activeSlug, setActiveSlug] = useState(
-    initialSlug ? slugifyBoardName(initialSlug) : ''
-  );
-  const [brandSettings, setBrandSettings] = useState(DEFAULT_BRAND_SETTINGS);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-
-  // Live Sleeper state
+export default function LiveBoardRenderer({ board, brandSettings }) {
   const [sleeperDraftMeta, setSleeperDraftMeta] = useState(null);
   const [sleeperPicks, setSleeperPicks] = useState([]);
   const [leagueUsersById, setLeagueUsersById] = useState({});
@@ -110,83 +78,10 @@ export default function DraftBoardApp({ initialSlug = null }) {
   const prevPickCountRef = useRef(null);
   const activeDraftIdRef = useRef('');
 
-  // Load Sleeper player dictionary in background
   useEffect(() => {
     loadSleeperPlayersMap().then((map) => setPlayersMap(map));
   }, []);
 
-  // 1. Real-time Firestore listener for all Draft Boards
-  useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, BOARDS_COLLECTION),
-      async (snap) => {
-        if (snap.empty) {
-          const starter = createStarterBoard(
-            initialSlug
-              ? {
-                  slug: slugifyBoardName(initialSlug),
-                  title: initialSlug.replace(/-/g, ' ').toUpperCase(),
-                }
-              : {}
-          );
-          try {
-            await setDoc(doc(db, BOARDS_COLLECTION, starter.id), starter);
-          } catch {
-            setBoards([starter]);
-          }
-          setBoardsLoaded(true);
-          return;
-        }
-
-        const list = snap.docs
-          .map((d) => ({ id: d.id, ...d.data() }))
-          .sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-        setBoards(list);
-        setBoardsLoaded(true);
-      },
-      () => {
-        // Fallback if Firestore permissions are restricted locally
-        setBoards([createStarterBoard()]);
-        setBoardsLoaded(true);
-      }
-    );
-    return () => unsub();
-  }, [initialSlug]);
-
-  // 2. Real-time Firestore listener for Global Host Brand Settings
-  useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, CONFIG_COLLECTION, GLOBAL_BRAND_DOC),
-      (snap) => {
-        if (snap.exists()) {
-          setBrandSettings((prev) => ({ ...prev, ...snap.data() }));
-        }
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, []);
-
-  // Resolve currently active board from URL slug or first board
-  const activeBoard = useMemo(() => {
-    if (!boards.length) return createStarterBoard();
-    if (activeSlug) {
-      const match = boards.find((b) => b.slug === activeSlug);
-      if (match) return match;
-    }
-    return boards[0];
-  }, [boards, activeSlug]);
-
-  // Sync URL bar cleanly if landing on root `/` once boards load
-  useEffect(() => {
-    if (!boardsLoaded || !activeBoard?.slug) return;
-    if (!initialSlug && activeSlug !== activeBoard.slug) {
-      setActiveSlug(activeBoard.slug);
-      router.replace(`/${activeBoard.slug}`);
-    }
-  }, [boardsLoaded, activeBoard?.slug, initialSlug, activeSlug, router]);
-
-  // 3. Poll Sleeper API every 4 seconds when activeBoard has a sleeperDraftId
   const fetchSleeperData = useCallback(async (draftId) => {
     if (!draftId) return;
     try {
@@ -196,7 +91,7 @@ export default function DraftBoardApp({ initialSlug = null }) {
       ]);
 
       if (!draftRes.ok || !picksRes.ok) {
-        setSyncError('Unable to reach Sleeper draft ID. Check the URL in Settings.');
+        setSyncError('Waiting for valid Sleeper Draft connection...');
         return;
       }
 
@@ -215,19 +110,18 @@ export default function DraftBoardApp({ initialSlug = null }) {
           const usersJson = await usersRes.json();
           const map = {};
           (usersJson || []).forEach((u) => {
-            map[u.user_id] =
-              u.metadata?.team_name || u.display_name || `Manager`;
+            map[u.user_id] = u.metadata?.team_name || u.display_name || 'Manager';
           });
           setLeagueUsersById(map);
         }
       }
     } catch {
-      setSyncError('Network error while polling Sleeper API — retrying...');
+      setSyncError('Reconnecting to Sleeper live feed...');
     }
   }, []);
 
   useEffect(() => {
-    const draftId = activeBoard?.sleeperDraftId || '';
+    const draftId = board?.sleeperDraftId || '';
     if (activeDraftIdRef.current !== draftId) {
       activeDraftIdRef.current = draftId;
       prevPickCountRef.current = null;
@@ -236,15 +130,13 @@ export default function DraftBoardApp({ initialSlug = null }) {
       setLeagueUsersById({});
       setSyncError('');
     }
-
     if (!draftId) return;
 
     fetchSleeperData(draftId);
     const timer = setInterval(() => fetchSleeperData(draftId), 4000);
     return () => clearInterval(timer);
-  }, [activeBoard?.sleeperDraftId, fetchSleeperData]);
+  }, [board?.sleeperDraftId, fetchSleeperData]);
 
-  // Compute grid geometry & normalized picks
   const {
     teamColumns,
     roundsCount,
@@ -254,7 +146,7 @@ export default function DraftBoardApp({ initialSlug = null }) {
     normalizedPicks,
     liveStatus,
   } = useMemo(() => {
-    const isLiveSleeper = Boolean(activeBoard?.sleeperDraftId && sleeperDraftMeta);
+    const isLiveSleeper = Boolean(board?.sleeperDraftId && sleeperDraftMeta);
 
     if (isLiveSleeper) {
       const settings = sleeperDraftMeta.settings || {};
@@ -263,7 +155,6 @@ export default function DraftBoardApp({ initialSlug = null }) {
       const type = sleeperDraftMeta.type || 'snake';
       const revRound = Number(settings.reversal_round) || 0;
 
-      // Map userId -> slot from draft_order
       const slotToUserId = {};
       if (sleeperDraftMeta.draft_order) {
         Object.entries(sleeperDraftMeta.draft_order).forEach(([uid, slot]) => {
@@ -276,7 +167,7 @@ export default function DraftBoardApp({ initialSlug = null }) {
         const uid = slotToUserId[slot];
         const name =
           (uid && leagueUsersById[uid]) ||
-          activeBoard?.customTeamNames?.[i] ||
+          board?.customTeamNames?.[i] ||
           `Team ${slot}`;
         return { slot, name };
       });
@@ -297,13 +188,8 @@ export default function DraftBoardApp({ initialSlug = null }) {
 
         const dictEntry = playersMap[p.player_id] || {};
         const firstName = p.metadata?.first_name || dictEntry.fn || '';
-        const lastName =
-          p.metadata?.last_name || dictEntry.ln || p.player_id || 'Pick';
-        const position = (
-          p.metadata?.position ||
-          dictEntry.pos ||
-          ''
-        ).toUpperCase();
+        const lastName = p.metadata?.last_name || dictEntry.ln || p.player_id || 'Pick';
+        const position = (p.metadata?.position || dictEntry.pos || '').toUpperCase();
         const team = (p.metadata?.team || dictEntry.team || '').toUpperCase();
 
         const item = {
@@ -333,19 +219,16 @@ export default function DraftBoardApp({ initialSlug = null }) {
       };
     }
 
-    // Demo Mode fallback
-    const numTeams = Number(activeBoard?.teamsCount) || 12;
-    const rounds = Number(activeBoard?.roundsCount) || 15;
-    const type = activeBoard?.draftType || 'snake';
-    const revRound = Number(activeBoard?.reversalRound) || 0;
-    const demoCount = Math.min(
-      Number(activeBoard?.demoPickCount ?? 6),
-      DEMO_PLAYERS_POOL.length
-    );
+    // Demo Mode fallback when no Sleeper URL is connected yet
+    const numTeams = Number(board?.teamsCount) || 12;
+    const rounds = Number(board?.roundsCount) || 15;
+    const type = board?.draftType || 'snake';
+    const revRound = Number(board?.reversalRound) || 0;
+    const demoCount = Math.min(Number(board?.demoPickCount ?? 6), DEMO_PLAYERS_POOL.length);
 
     const cols = Array.from({ length: numTeams }, (_, i) => ({
       slot: i + 1,
-      name: activeBoard?.customTeamNames?.[i] || `Team ${i + 1}`,
+      name: board?.customTeamNames?.[i] || `Team ${i + 1}`,
     }));
 
     const cellMap = {};
@@ -379,9 +262,8 @@ export default function DraftBoardApp({ initialSlug = null }) {
       normalizedPicks: normList,
       liveStatus: 'demo',
     };
-  }, [activeBoard, sleeperDraftMeta, sleeperPicks, leagueUsersById, playersMap]);
+  }, [board, sleeperDraftMeta, sleeperPicks, leagueUsersById, playersMap]);
 
-  // Trigger Spotlight Modal + Sound Chime when new pick arrives
   useEffect(() => {
     const count = normalizedPicks.length;
     if (prevPickCountRef.current === null) {
@@ -400,14 +282,12 @@ export default function DraftBoardApp({ initialSlug = null }) {
     prevPickCountRef.current = count;
   }, [normalizedPicks, brandSettings?.soundEnabled]);
 
-  // Auto-dismiss Spotlight Modal after 6 seconds
   useEffect(() => {
     if (!spotlightPick) return;
     const t = setTimeout(() => setSpotlightPick(null), 6000);
     return () => clearTimeout(t);
   }, [spotlightPick]);
 
-  // Compute On-The-Clock + Next 3 On-Deck teams
   const { onTheClock, upcomingQueue, latestPickOverall } = useMemo(() => {
     const numTeams = teamColumns.length || 12;
     const totalSlots = numTeams * roundsCount;
@@ -444,93 +324,10 @@ export default function DraftBoardApp({ initialSlug = null }) {
     return { onTheClock: current, upcomingQueue: queue, latestPickOverall: latest };
   }, [teamColumns, roundsCount, normalizedPicks, draftType, reversalRound]);
 
-  // CRUD handlers synced to Firestore
-  const handleSelectBoard = (board) => {
-    setActiveSlug(board.slug);
-    router.push(`/${board.slug}`);
-  };
-
-  const handleSaveBoard = async (updatedBoard) => {
-    const oldId = updatedBoard.id;
-    const newId = updatedBoard.slug;
-    const payload = { ...updatedBoard, id: newId };
-
-    await setDoc(doc(db, BOARDS_COLLECTION, newId), payload, { merge: true });
-    if (oldId && oldId !== newId) {
-      await deleteDoc(doc(db, BOARDS_COLLECTION, oldId));
-    }
-    setActiveSlug(newId);
-    router.replace(`/${newId}`);
-  };
-
-  const handleCreateBoard = async () => {
-    const index = boards.length + 1;
-    const fresh = createStarterBoard({
-      title: `Draft Board ${index}`,
-      slug: `board-${index}-${Math.floor(100 + Math.random() * 900)}`,
-      demoPickCount: 0,
-    });
-    await setDoc(doc(db, BOARDS_COLLECTION, fresh.id), fresh);
-    setActiveSlug(fresh.slug);
-    router.push(`/${fresh.slug}`);
-  };
-
-  const handleDeleteBoard = async (boardId) => {
-    if (boards.length <= 1) return;
-    await deleteDoc(doc(db, BOARDS_COLLECTION, boardId));
-    const remaining = boards.find((b) => b.id !== boardId);
-    if (remaining) {
-      setActiveSlug(remaining.slug);
-      router.replace(`/${remaining.slug}`);
-    }
-  };
-
-  const handleSaveBrandSettings = async (nextBrand) => {
-    setBrandSettings(nextBrand);
-    await setDoc(doc(db, CONFIG_COLLECTION, GLOBAL_BRAND_DOC), nextBrand, {
-      merge: true,
-    });
-  };
-
-  const handleToggleSound = async () => {
-    const next = { ...brandSettings, soundEnabled: !brandSettings.soundEnabled };
-    await handleSaveBrandSettings(next);
-  };
-
-  const handleToggleFullscreen = () => {
-    if (typeof document === 'undefined') return;
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.();
-    } else {
-      document.exitFullscreen?.();
-    }
-  };
-
-  const handleSimulateDemoPick = async () => {
-    const nextCount = Math.min(
-      (activeBoard?.demoPickCount ?? 0) + 1,
-      DEMO_PLAYERS_POOL.length
-    );
-    await setDoc(
-      doc(db, BOARDS_COLLECTION, activeBoard.id),
-      { demoPickCount: nextCount, updatedAt: Date.now() },
-      { merge: true }
-    );
-  };
-
-  const handleResetDemoPicks = async () => {
-    prevPickCountRef.current = 0;
-    await setDoc(
-      doc(db, BOARDS_COLLECTION, activeBoard.id),
-      { demoPickCount: 0, updatedAt: Date.now() },
-      { merge: true }
-    );
-  };
-
   return (
     <>
       <BoardGrid
-        board={activeBoard}
+        board={board}
         brandSettings={brandSettings}
         teamColumns={teamColumns}
         roundsCount={roundsCount}
@@ -542,33 +339,8 @@ export default function DraftBoardApp({ initialSlug = null }) {
         upcomingQueue={upcomingQueue}
         liveStatus={liveStatus}
         syncError={syncError}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onToggleSound={handleToggleSound}
-        onToggleFullscreen={handleToggleFullscreen}
       />
-
-      <PickSpotlightModal
-        spotlight={spotlightPick}
-        onDismiss={() => setSpotlightPick(null)}
-      />
-
-      <SettingsDrawer
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        boards={boards}
-        activeBoard={activeBoard}
-        brandSettings={brandSettings}
-        onSelectBoard={handleSelectBoard}
-        onSaveBoard={handleSaveBoard}
-        onCreateBoard={handleCreateBoard}
-        onDeleteBoard={handleDeleteBoard}
-        onSaveBrandSettings={handleSaveBrandSettings}
-        onForceRefreshSleeper={() =>
-          fetchSleeperData(activeBoard?.sleeperDraftId)
-        }
-        onSimulateDemoPick={handleSimulateDemoPick}
-        onResetDemoPicks={handleResetDemoPicks}
-      />
+      <PickSpotlightModal spotlight={spotlightPick} />
     </>
   );
 }

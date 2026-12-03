@@ -1,5 +1,5 @@
-import DraftBoardApp from '../../components/dno-draft/DraftBoardApp';
+import { redirect } from 'next/navigation';
 
-export default function DnoDraftHomePage() {
-  return <DraftBoardApp initialSlug={null} />;
+export default function DnoDraftIndexPage() {
+  redirect('/tv');
 }

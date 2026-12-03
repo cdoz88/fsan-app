@@ -1,11 +1,11 @@
 export const metadata = {
-  title: 'Live Draft Board | Draft Night Out',
-  description: 'Real-time custom-branded fantasy football draft board.',
+  title: 'Draft Night Out | Live Draft Signage',
+  description: 'Custom-branded fantasy football draft signage and control room.',
 };
 
 export default function DnoDraftLayout({ children }) {
   return (
-    <div className="min-h-screen w-full bg-[#090d16] text-slate-100 overflow-x-hidden">
+    <div className="min-h-screen w-full bg-[#080c14] text-slate-100 overflow-x-hidden">
       {children}
     </div>
   );
