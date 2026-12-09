@@ -88,6 +88,14 @@ export default function AccountClient() {
     tabs.push({ id: 'Admin Tools', icon: <ShieldAlert size={18} /> });
   }
 
+  const handleTabClick = (tabId) => {
+    setActiveTab(tabId);
+    const hash = tabId.toLowerCase().replace(/\s+/g, '-');
+    if (typeof window !== 'undefined') {
+      window.history.replaceState(null, '', `#${hash}`);
+    }
+  };
+
   const renderTabContent = () => {
     return (
       <div className="bg-[#111] rounded-3xl border border-gray-800 p-6 md:p-10 shadow-2xl relative overflow-hidden min-h-[400px]">
