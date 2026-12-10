@@ -5,6 +5,8 @@ import { PlayCircle, FileText, Video, Mic, Play, Zap, Flame, ChevronLeft, Chevro
 import { themes } from '../utils/theme';
 import sanitizeHtml from 'sanitize-html';
 
+// --- GLOBAL CONSTANTS & HELPERS ---
+
 const hideScrollbar = "scrollbar-hide [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]";
 
 const shieldMaskStyle = {
@@ -22,6 +24,7 @@ const getItemUrl = (item) => {
 
 const sanitize = (dirty) => sanitizeHtml(dirty, { allowedTags: [], allowedAttributes: {} });
 
+// 🚀 BULLETPROOF FALLBACK: Direct DOM Mutation Quality Ladder
 const SafeImage = ({ src, className, alt = "", loading }) => {
   return (
     <img 
@@ -45,6 +48,8 @@ const SafeImage = ({ src, className, alt = "", loading }) => {
     />
   );
 };
+
+// --- GLOBAL SUB-COMPONENTS ---
 
 const PostMeta = ({ item, activeSport }) => (
   <div className="flex items-center gap-2 mb-3 z-20 relative">
@@ -309,26 +314,15 @@ export default function Home({ wpPosts, masterPodcasts, activeSport, setSelected
 
   const basePath = activeSport === 'All' || !activeSport ? '' : `/${activeSport.toLowerCase()}`;
 
-  // --- AD FETCHING RESTORED TO ORIGINAL SAFE POST ---
+  // --- AD FETCHING (Via Cached Next.js API Route) ---
   useEffect(() => {
     const fetchAds = async () => {
-      const query = `
-        query GetGlobalAds {
-          globalAds {
-            id headline subtext buttonText buttonLink bgColor bgColor2 bgGradientType btnColor btnTextColor borderColor pattern bgImage fgImage sport pages placements startDate endDate
-          }
-        }
-      `;
       try {
-        const res = await fetch(`https://admin.fsan.com/graphql`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: query.trim() }),
-          cache: 'no-store'
-        });
+        const res = await fetch('/api/wp/ads');
+        if (!res.ok) return;
         const json = await res.json();
-        if (json?.data?.globalAds) {
-          setGlobalAds(json.data.globalAds);
+        if (json?.globalAds) {
+          setGlobalAds(json.globalAds);
         }
       } catch (e) {
         console.error("Failed to fetch ads", e);

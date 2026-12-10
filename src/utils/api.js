@@ -171,31 +171,31 @@ export const fetchPosts = async (activeSport, targetType, currentPage = 1) => {
   try {
     let rawPosts = [];
     let totalPages = 1;
-    const fetchOptions = { next: { revalidate: 60 } }; 
-    const timeBuster = Math.floor(Date.now() / (1000 * 60 * 5));
+    // Cache feed responses for 5 minutes to protect Hostinger CPU
+    const fetchOptions = { next: { revalidate: 300 } }; 
 
     const apiSport = activeSport;
     let endpoints = [];
 
     if (targetType === 'all') {
       endpoints = [
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=${currentPage}&sport=${apiSport}&type=articles&t=${timeBuster}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=videos&t=${timeBuster}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=${currentPage}&sport=${apiSport}&type=podcasts&t=${timeBuster}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=1&sport=All&type=shows&t=${timeBuster}`
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=${currentPage}&sport=${apiSport}&type=articles`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=videos`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=${currentPage}&sport=${apiSport}&type=podcasts`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=1&sport=All&type=shows`
       ];
     } else if (targetType === 'podcasts') {
       endpoints = [
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=podcasts&t=${timeBuster}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=articles&t=${timeBuster}`, 
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=1&sport=All&type=shows&t=${timeBuster}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=2&sport=All&type=shows&t=${timeBuster}`
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=podcasts`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=articles`, 
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=1&sport=All&type=shows`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=2&sport=All&type=shows`
       ];
     } else {
       const fetchLimit = targetType === 'videos' ? 60 : 40;
       endpoints = [
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${currentPage}&sport=${apiSport}&type=${targetType}&t=${timeBuster}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${currentPage + 1}&sport=${apiSport}&type=${targetType}&t=${timeBuster}`
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${currentPage}&sport=${apiSport}&type=${targetType}`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${currentPage + 1}&sport=${apiSport}&type=${targetType}`
       ];
     }
 
@@ -209,13 +209,13 @@ export const fetchPosts = async (activeSport, targetType, currentPage = 1) => {
     });
 
     const dataArrays = await Promise.all(responses.map(async (res) => {
-        if (res && res.ok) {
-           const contentType = res.headers.get('content-type');
-           if (contentType && contentType.includes('application/json')) {
-              return await res.json();
-           }
+      if (res && res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          return await res.json();
         }
-        return [];
+      }
+      return [];
     }));
 
     let combinedRaw = dataArrays.flat().filter(post => post && post.id);
@@ -266,14 +266,13 @@ export async function fetchGraphQL(query, variables = {}) {
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
-      next: { revalidate: 60 }, 
+      next: { revalidate: 300 }, 
     });
 
-    // Fallback safeguard to prevent crashing if HTML is returned instead of JSON
-    const contentType = res.headers.get('content-type');
-    if (!contentType || !contentType.includes('application/json')) {
-       console.error("WPGraphQL returned non-JSON response:", res.status);
-       return null;
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      console.error('WPGraphQL returned non-JSON response:', res.status);
+      return null;
     }
 
     const json = await res.json();
