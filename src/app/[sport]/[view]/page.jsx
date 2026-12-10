@@ -1,19 +1,65 @@
 import ClientManager from '../../../components/ClientManager';
-import { fetchPosts, getMenuBySlug } from '../../../utils/api';
-import { redirect } from 'next/navigation';
+import { fetchPosts, fetchGraphQL, getMenuBySlug } from '../../../utils/api';
+import { redirect, notFound } from 'next/navigation';
 import sanitizeHtml from 'sanitize-html';
+
+// Strict allowlists stop bots probing invalid URLs from triggering WordPress requests
+const ALLOWED_SPORTS = new Set(['all', 'football', 'basketball', 'baseball', 'racing', 'golf']);
+const ALLOWED_VIEWS = new Set(['home', 'articles', 'videos', 'podcasts', 'search']);
+
+// Parameterized GraphQL search queries (prevents GraphQL injection and omits heavy `content` field to stay under 2MB)
+const SEARCH_POSTS_WITH_CATEGORY_QUERY = `
+  query GetSearchWithCategory($search: String!, $categoryName: String!) {
+    posts(where: { search: $search, categoryName: $categoryName }, first: 20) {
+      nodes {
+        id
+        title
+        excerpt
+        date
+        slug
+        author { node { name avatar { url } } }
+        featuredImage { node { sourceUrl } }
+        categories { nodes { name } }
+      }
+    }
+  }
+`;
+
+const SEARCH_POSTS_ALL_QUERY = `
+  query GetSearchAll($search: String!) {
+    posts(where: { search: $search }, first: 20) {
+      nodes {
+        id
+        title
+        excerpt
+        date
+        slug
+        author { node { name avatar { url } } }
+        featuredImage { node { sourceUrl } }
+        categories { nodes { name } }
+      }
+    }
+  }
+`;
 
 export async function generateMetadata({ params }) {
   const { sport, view } = await params;
-  const activeSport = sport.charAt(0).toUpperCase() + sport.slice(1);
+  const sportLower = (sport || '').toLowerCase();
+  const viewLower = (view || '').toLowerCase();
+
+  if (!ALLOWED_SPORTS.has(sportLower) || !ALLOWED_VIEWS.has(viewLower)) {
+    return { title: 'FSAN' };
+  }
+
+  const activeSport = sportLower.charAt(0).toUpperCase() + sportLower.slice(1);
   
   if (activeSport === 'All') {
-    if (view === 'home') return { title: 'The Wire | FSAN' };
-    if (view === 'articles') return { title: 'Articles | FSAN' };
-    if (view === 'videos') return { title: 'Videos | FSAN' };
-    if (view === 'podcasts') return { title: 'Podcasts | FSAN' };
+    if (viewLower === 'home') return { title: 'The Wire | FSAN' };
+    if (viewLower === 'articles') return { title: 'Articles | FSAN' };
+    if (viewLower === 'videos') return { title: 'Videos | FSAN' };
+    if (viewLower === 'podcasts') return { title: 'Podcasts | FSAN' };
     
-    const viewName = view.charAt(0).toUpperCase() + view.slice(1);
+    const viewName = viewLower.charAt(0).toUpperCase() + viewLower.slice(1);
     return { title: `${viewName} | FSAN` };
   }
 
@@ -25,27 +71,38 @@ export async function generateMetadata({ params }) {
 export default async function DynamicPage({ params, searchParams }) {
   const { sport, view } = await params;
   const { q } = await searchParams;
+
+  const sportLower = (sport || '').toLowerCase();
+  const viewLower = (view || '').toLowerCase();
+
+  if (!ALLOWED_SPORTS.has(sportLower) || !ALLOWED_VIEWS.has(viewLower)) {
+    notFound();
+  }
   
-  const activeSport = sport.charAt(0).toUpperCase() + sport.slice(1);
+  const activeSport = sportLower.charAt(0).toUpperCase() + sportLower.slice(1);
+  const trimmedQuery = typeof q === 'string' ? q.trim().slice(0, 150) : '';
   
   let posts = [];
   let totalPages = 1;
   let hasMore = false;
 
   // --- MAGIC SEARCH ROUTING ---
-  if (view === 'search' && q) {
+  if (viewLower === 'search' && trimmedQuery) {
      
      let playerRedirectSlug = null;
 
-     const searchWords = q.trim().split(/\s+/);
+     const searchWords = trimmedQuery.split(/\s+/);
      const isPotentiallyPlayer = searchWords.length >= 2;
 
      if (isPotentiallyPlayer) {
          try {
-            const espnQuery = activeSport !== 'All' ? `${q} ${activeSport}` : q;
+            const espnQuery = activeSport !== 'All' ? `${trimmedQuery} ${activeSport}` : trimmedQuery;
             
-            const searchRes = await fetch(`https://site.web.api.espn.com/apis/search/v2?query=${encodeURIComponent(espnQuery)}&limit=30`);
-            if (searchRes.ok) {
+            const searchRes = await fetch(`https://site.web.api.espn.com/apis/search/v2?query=${encodeURIComponent(espnQuery)}&limit=30`, {
+              next: { revalidate: 300 },
+            });
+            const espnContentType = searchRes.headers.get('content-type') || '';
+            if (searchRes.ok && espnContentType.includes('application/json')) {
                const searchData = await searchRes.json();
                const allContents = searchData?.results?.flatMap(r => r.contents || []) || [];
 
@@ -67,7 +124,7 @@ export default async function DynamicPage({ params, searchParams }) {
                }
 
                if (athleteResult) {
-                  playerRedirectSlug = q.trim().toLowerCase().replace(/\s+(jr|sr|ii|iii|iv|v)\.?$/i, '').replace(/['.]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
+                  playerRedirectSlug = trimmedQuery.toLowerCase().replace(/\s+(jr|sr|ii|iii|iv|v)\.?$/i, '').replace(/['.]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '');
                }
             }
          } catch(e) {
@@ -79,94 +136,87 @@ export default async function DynamicPage({ params, searchParams }) {
         redirect(`/player/${playerRedirectSlug}`);
      }
 
-     let processedQuery = q.toLowerCase().trim();
+     let processedQuery = trimmedQuery.toLowerCase();
      if (processedQuery === 'start sit') processedQuery = 'start/sit';
 
-     const exactMatchQuery = `\\"${processedQuery}\\"`;
-     const sportSlug = activeSport !== 'All' ? activeSport.toLowerCase() : '';
-     const categoryFilter = sportSlug ? `, categoryName: "${sportSlug}"` : '';
-     
-     const postsQuery = `
-       query GetSearch {
-         posts(where: {search: "${exactMatchQuery}"${categoryFilter}}, first: 50) {
-           nodes {
-             id title excerpt content date slug
-             author { node { name avatar { url } } }
-             featuredImage { node { sourceUrl } }
-             categories { nodes { name } }
-           }
-         }
-       }
-     `;
+     const safeSearchTerm = `"${processedQuery}"`;
+     const sportSlug = activeSport !== 'All' ? sportLower : '';
 
      // Safely strip all HTML tags for excerpts
      const stripTags = (html) => html ? sanitizeHtml(html, { allowedTags: [] }).trim() : '';
      const ytRegex = /(?:youtube\.com\/(?:[^\/]+\/.+\/|(?:v|e(?:mbed)?)\/|.*[?&]v=)|youtu\.be\/)([^"&?\/\s]{11})/i;
 
+     // 1. Parameterized, cached GraphQL article search (without heavy `content` bodies)
      try {
-       const res = await fetch('https://admin.fsan.com/graphql', {
-         method: 'POST',
-         headers: { 'Content-Type': 'application/json' },
-         body: JSON.stringify({ query: postsQuery })
-       });
-       const json = await res.json();
-       const rawPosts = json?.data?.posts?.nodes || [];
+       const gqlData = sportSlug
+         ? await fetchGraphQL(SEARCH_POSTS_WITH_CATEGORY_QUERY, { search: safeSearchTerm, categoryName: sportSlug })
+         : await fetchGraphQL(SEARCH_POSTS_ALL_QUERY, { search: safeSearchTerm });
+
+       const rawPosts = gqlData?.posts?.nodes || [];
 
        const gqlPosts = rawPosts.reduce((acc, post) => {
           const cats = post.categories?.nodes?.map(c => c.name.toLowerCase()) || [];
           if (cats.some(c => c.includes('pod') || c.includes('video') || c.includes('short'))) return acc;
 
+          let postSport = activeSport;
+          if (postSport === 'All') {
+            if (cats.includes('football') || cats.includes('nfl')) postSport = 'Football';
+            else if (cats.includes('basketball') || cats.includes('nba')) postSport = 'Basketball';
+            else if (cats.includes('baseball') || cats.includes('mlb')) postSport = 'Baseball';
+            else if (cats.includes('racing') || cats.includes('nascar') || cats.includes('f1')) postSport = 'Racing';
+            else if (cats.includes('golf') || cats.includes('pga')) postSport = 'Golf';
+          }
+
           const d = new Date(post.date);
           const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
           const safeDateString = `${months[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
-
-          let contentHtml = post.content || '';
-          let youtubeId = null;
-          const ytMatch = contentHtml.match(ytRegex);
-          if (ytMatch && ytMatch[1]) {
-              youtubeId = ytMatch[1];
-              contentHtml = contentHtml.replace(/<iframe[^>]*>.*?<\/iframe>/gi, '');
-          }
 
           acc.push({
             id: post.id,
             title: post.title,
             excerpt: stripTags(post.excerpt),
-            content: contentHtml,
+            content: '',
+            needsContent: true, // Full body is loaded on demand via /api/wp/post when clicked in ClientManager
             date: safeDateString,
             rawDate: d.getTime(),
             imageUrl: post.featuredImage?.node?.sourceUrl || null,
             author: { name: post.author?.node?.name || 'FSAN Staff', avatar: post.author?.node?.avatar?.url || null },
             type: 'article',
-            sport: activeSport,
+            sport: postSport,
             slug: post.slug,
-            youtubeId
+            youtubeId: null
           });
           return acc;
        }, []);
 
        posts = [...posts, ...gqlPosts];
-     } catch (e) {}
+     } catch (e) {
+       console.error("Search GraphQL Error:", e);
+     }
 
+     // 2. Cached single-page video & podcast search (50 items each, revalidated every 5 min)
      try {
-       const sportParam = sportSlug ? `&sport=${sportSlug}` : '';
+       const sportParam = sportSlug ? `&sport=${encodeURIComponent(sportSlug)}` : '';
        
-       const vUrl1 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=videos&per_page=100&page=1${sportParam}`;
-       const vUrl2 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=videos&per_page=100&page=2${sportParam}`;
-       const pUrl1 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=podcasts&per_page=100&page=1${sportParam}`;
-       const pUrl2 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=podcasts&per_page=100&page=2${sportParam}`;
+       const vUrl = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=videos&per_page=50&page=1${sportParam}`;
+       const pUrl = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=podcasts&per_page=50&page=1${sportParam}`;
 
-       const [vRes1, vRes2, pRes1, pRes2] = await Promise.all([
-         fetch(vUrl1), fetch(vUrl2), fetch(pUrl1), fetch(pUrl2)
+       const [vRes, pRes] = await Promise.all([
+         fetch(vUrl, { next: { revalidate: 300 } }).catch(() => null),
+         fetch(pUrl, { next: { revalidate: 300 } }).catch(() => null),
        ]);
 
        let vids = [];
-       if (vRes1.ok) vids = vids.concat(await vRes1.json());
-       if (vRes2.ok) vids = vids.concat(await vRes2.json());
+       if (vRes && vRes.ok && (vRes.headers.get('content-type') || '').includes('application/json')) {
+         const vData = await vRes.json();
+         if (Array.isArray(vData)) vids = vData;
+       }
 
        let pods = [];
-       if (pRes1.ok) pods = pods.concat(await pRes1.json());
-       if (pRes2.ok) pods = pods.concat(await pRes2.json());
+       if (pRes && pRes.ok && (pRes.headers.get('content-type') || '').includes('application/json')) {
+         const pData = await pRes.json();
+         if (Array.isArray(pData)) pods = pData;
+       }
 
        const searchTerms = processedQuery.split(/[\s/]+/).filter(Boolean);
 
@@ -245,30 +295,42 @@ export default async function DynamicPage({ params, searchParams }) {
        });
 
        posts = [...posts, ...formattedVids, ...formattedPods];
-     } catch(e) {}
+     } catch(e) {
+       console.error("Search Feed Error:", e);
+     }
      
-     posts.sort((a,b) => b.rawDate - a.rawDate);
+     posts = posts
+       .sort((a, b) => b.rawDate - a.rawDate)
+       .map(({ rawDate, ...rest }) => rest);
 
-  } else {
-     const targetType = view === 'home' ? 'all' : (view === 'podcasts' ? 'podcasts' : view);
+  } else if (viewLower !== 'search') {
+     const targetType = viewLower === 'home' ? 'all' : (viewLower === 'podcasts' ? 'podcasts' : viewLower);
      const data = await fetchPosts(activeSport, targetType, 1);
      posts = data.posts;
      totalPages = data.totalPages;
      hasMore = 1 < totalPages;
   }
 
-  const proToolsMenu = await getMenuBySlug(`pro-tools-${sport.toLowerCase()}`);
-  const connectMenu = await getMenuBySlug(`connect-${sport.toLowerCase()}`);
+  let proToolsMenu = [];
+  let connectMenu = [];
+  try {
+    [proToolsMenu, connectMenu] = await Promise.all([
+      getMenuBySlug(`pro-tools-${sportLower}`),
+      getMenuBySlug(`connect-${sportLower}`),
+    ]);
+  } catch (e) {
+    console.error("Menu fetch failed on dynamic page:", e);
+  }
 
   return (
     <ClientManager 
       initialPosts={posts} 
       activeSport={activeSport} 
-      currentView={view} 
+      currentView={viewLower} 
       initialHasMore={hasMore} 
       proToolsMenu={proToolsMenu}
       connectMenu={connectMenu}
-      searchQuery={q}
+      searchQuery={trimmedQuery}
     />
   );
 }

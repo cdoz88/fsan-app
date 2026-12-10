@@ -1,11 +1,24 @@
-import React from 'react';
-import { getMenuBySlug } from '../../../utils/api'; 
+import React, { cache } from 'react';
+import { getMenuBySlug, fetchGraphQL } from '../../../utils/api'; 
 import PlayerClient from './PlayerClient';
 import sanitizeHtml from 'sanitize-html';
 
+// Cache rendered player profile pages for 5 minutes to protect Hostinger CPU during bot crawls
+export const revalidate = 300;
+
+function safeDecodeSlug(rawSlug) {
+  if (!rawSlug) return '';
+  try {
+    return decodeURIComponent(rawSlug);
+  } catch {
+    return rawSlug;
+  }
+}
+
 // --- DATA FETCHING ---
 
-async function getESPNPlayerData(lossyName, rawSlug) {
+// Wrapped in React cache() so generateMetadata() and PlayerPage() share the same ESPN lookup
+const getESPNPlayerData = cache(async (lossyName, rawSlug) => {
   try {
     const searchRes = await fetch(`https://site.web.api.espn.com/apis/search/v2?query=${encodeURIComponent(lossyName)}&limit=10`, { 
       next: { revalidate: 3600 },
@@ -98,47 +111,64 @@ async function getESPNPlayerData(lossyName, rawSlug) {
     console.error("ESPN API Error for", lossyName, ":", error);
     return null;
   }
-}
+});
 
-async function getPlayerContent(searchName, sportName) {
-  const exactMatchQuery = `\\"${searchName}\\"`;
-  
-  const sportSlug = sportName && sportName !== 'All' ? sportName.toLowerCase() : '';
-  const categoryFilter = sportSlug ? `, categoryName: "${sportSlug}"` : '';
-
-  const postsQuery = `
-    query GetPlayerPosts {
-      posts(where: {search: "${exactMatchQuery}"${categoryFilter}}, first: 50) {
-        nodes {
-          id
-          title
-          excerpt
-          content 
-          date
-          slug
-          author {
-            node {
-              name
-              avatar { url }
-            }
+// Parameterized GraphQL queries (prevents GraphQL injection and omits heavy `content` field so response stays well under 2MB)
+const PLAYER_POSTS_WITH_CATEGORY_QUERY = `
+  query GetPlayerPostsWithCategory($search: String!, $categoryName: String!) {
+    posts(where: { search: $search, categoryName: $categoryName }, first: 20) {
+      nodes {
+        id
+        title
+        excerpt
+        date
+        slug
+        author {
+          node {
+            name
+            avatar { url }
           }
-          featuredImage { node { sourceUrl } }
-          categories { nodes { name } }
         }
+        featuredImage { node { sourceUrl } }
+        categories { nodes { name } }
       }
     }
-  `;
+  }
+`;
+
+const PLAYER_POSTS_ALL_QUERY = `
+  query GetPlayerPostsAll($search: String!) {
+    posts(where: { search: $search }, first: 20) {
+      nodes {
+        id
+        title
+        excerpt
+        date
+        slug
+        author {
+          node {
+            name
+            avatar { url }
+          }
+        }
+        featuredImage { node { sourceUrl } }
+        categories { nodes { name } }
+      }
+    }
+  }
+`;
+
+async function getPlayerContent(searchName, sportName) {
+  const safeSearchTerm = `"${String(searchName || '').trim()}"`;
+  const sportSlug = sportName && sportName !== 'All' ? sportName.toLowerCase() : '';
 
   let posts = [];
   try {
-    const res = await fetch('https://admin.fsan.com/graphql', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: postsQuery }),
-      next: { revalidate: 60 }
-    });
-    const json = await res.json();
-    posts = json?.data?.posts?.nodes || [];
+    const gqlData = sportSlug
+      ? await fetchGraphQL(PLAYER_POSTS_WITH_CATEGORY_QUERY, { search: safeSearchTerm, categoryName: sportSlug })
+      : await fetchGraphQL(PLAYER_POSTS_ALL_QUERY, { search: safeSearchTerm });
+
+    posts = gqlData?.posts?.nodes || [];
   } catch (error) {
     console.error("WP GraphQL Error:", error);
   }
@@ -146,28 +176,28 @@ async function getPlayerContent(searchName, sportName) {
   let videos = [];
   let podcasts = [];
   try {
-    const sportParam = sportSlug ? `&sport=${sportSlug}` : '';
+    const sportParam = sportSlug ? `&sport=${encodeURIComponent(sportSlug)}` : '';
     
-    const feedUrl1 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=videos&per_page=100&page=1${sportParam}`;
-    const feedUrl2 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=videos&per_page=100&page=2${sportParam}`;
-    
-    const podUrl1 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=podcasts&per_page=100&page=1${sportParam}`;
-    const podUrl2 = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=podcasts&per_page=100&page=2${sportParam}`;
+    // Fetch 1 cached page of 50 items per type (revalidated every 5 min) to stay under the 2MB cache cap and protect Hostinger CPU
+    const feedUrl = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=videos&per_page=50&page=1${sportParam}`;
+    const podUrl = `https://admin.fsan.com/wp-json/fsan/v1/feed?type=podcasts&per_page=50&page=1${sportParam}`;
 
-    const [v1, v2, p1, p2] = await Promise.all([
-      fetch(feedUrl1, { next: { revalidate: 60 } }),
-      fetch(feedUrl2, { next: { revalidate: 60 } }),
-      fetch(podUrl1, { next: { revalidate: 60 } }),
-      fetch(podUrl2, { next: { revalidate: 60 } })
+    const [vRes, pRes] = await Promise.all([
+      fetch(feedUrl, { next: { revalidate: 300 } }).catch(() => null),
+      fetch(podUrl, { next: { revalidate: 300 } }).catch(() => null),
     ]);
     
     let allVids = [];
-    if (v1.ok) allVids = allVids.concat(await v1.json());
-    if (v2.ok) allVids = allVids.concat(await v2.json());
+    if (vRes && vRes.ok && (vRes.headers.get('content-type') || '').includes('application/json')) {
+      const vData = await vRes.json();
+      if (Array.isArray(vData)) allVids = vData;
+    }
 
     let allPods = [];
-    if (p1.ok) allPods = allPods.concat(await p1.json());
-    if (p2.ok) allPods = allPods.concat(await p2.json());
+    if (pRes && pRes.ok && (pRes.headers.get('content-type') || '').includes('application/json')) {
+      const pData = await pRes.json();
+      if (Array.isArray(pData)) allPods = pData;
+    }
 
     const searchNameClean = searchName.toLowerCase().replace(/['.]/g, '');
     
@@ -199,24 +229,19 @@ async function getPlayerContent(searchName, sportName) {
     if (cats.includes('football')) sport = 'Football';
     if (cats.includes('basketball')) sport = 'Basketball';
     if (cats.includes('baseball')) sport = 'Baseball';
+    if (cats.includes('racing')) sport = 'Racing';
+    if (cats.includes('golf')) sport = 'Golf';
 
     const d = new Date(post.date);
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const safeDateString = `${months[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
 
-    let contentHtml = post.content || '';
-    let youtubeId = null;
-    const ytMatch = contentHtml.match(ytRegex);
-    if (ytMatch && ytMatch[1]) {
-        youtubeId = ytMatch[1];
-        contentHtml = contentHtml.replace(/<iframe[^>]*>.*?<\/iframe>/gi, '');
-    }
-
     acc.push({
       id: post.id,
       title: post.title,
       excerpt: stripTags(post.excerpt),
-      content: contentHtml,
+      content: '',
+      needsContent: true, // Loaded on demand via /api/wp/post when clicked in PlayerClient
       date: safeDateString,
       rawDate: d.getTime(),
       imageUrl: post.featuredImage?.node?.sourceUrl || null,
@@ -227,7 +252,7 @@ async function getPlayerContent(searchName, sportName) {
       type: 'article',
       sport,
       slug: post.slug,
-      youtubeId
+      youtubeId: null
     });
     return acc;
   }, []);
@@ -319,8 +344,9 @@ async function getPlayerContent(searchName, sportName) {
 
 export async function generateMetadata({ params }) {
   const { slug: rawSlug } = await params;
-  const lossyName = rawSlug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
-  const espnData = await getESPNPlayerData(lossyName, rawSlug);
+  const decodedSlug = safeDecodeSlug(rawSlug);
+  const lossyName = decodedSlug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+  const espnData = await getESPNPlayerData(lossyName, decodedSlug);
   const officialName = espnData?.fullName || espnData?.displayName || lossyName;
 
   return {
@@ -330,23 +356,28 @@ export async function generateMetadata({ params }) {
 
 export default async function PlayerPage({ params }) {
   const { slug: rawSlug } = await params;
-  const lossyName = rawSlug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+  const decodedSlug = safeDecodeSlug(rawSlug);
+  const lossyName = decodedSlug.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
 
-  const espnData = await getESPNPlayerData(lossyName, rawSlug);
+  const espnData = await getESPNPlayerData(lossyName, decodedSlug);
   const playerSport = espnData?.sportName || 'All';
   const officialName = espnData?.fullName || espnData?.displayName || lossyName;
 
-  const content = await getPlayerContent(officialName, playerSport);
-
+  let content = [];
   let proToolsMenu = [];
   let connectMenu = [];
+
   try {
-    if (typeof getMenuBySlug === 'function') {
-      proToolsMenu = await getMenuBySlug(`pro-tools-${playerSport.toLowerCase()}`);
-      connectMenu = await getMenuBySlug(`connect-${playerSport.toLowerCase()}`);
-    }
-  } catch(e) {
-    console.error("Menu fetch failed:", e);
+    const [fetchedContent, fetchedProTools, fetchedConnect] = await Promise.all([
+      getPlayerContent(officialName, playerSport),
+      typeof getMenuBySlug === 'function' ? getMenuBySlug(`pro-tools-${playerSport.toLowerCase()}`) : Promise.resolve([]),
+      typeof getMenuBySlug === 'function' ? getMenuBySlug(`connect-${playerSport.toLowerCase()}`) : Promise.resolve([]),
+    ]);
+    content = fetchedContent;
+    proToolsMenu = fetchedProTools;
+    connectMenu = fetchedConnect;
+  } catch (e) {
+    console.error("Player page data fetch failed:", e);
   }
 
   return (

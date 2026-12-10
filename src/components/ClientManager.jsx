@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Header from './Header';
 import Sidebar from './Sidebar';
@@ -10,6 +10,9 @@ import ArticlesArchive from './ArticlesArchive';
 import PodcastsArchive from './PodcastsArchive';
 import SearchResults from './SearchResults';
 import { fetchPosts } from '../utils/api';
+import sanitizeHtml from 'sanitize-html';
+
+const sanitize = (dirty) => sanitizeHtml(dirty, { allowedTags: [], allowedAttributes: {} });
 
 export default function ClientManager({ initialPosts, activeSport, currentView, initialHasMore, autoOpenItem, proToolsMenu, connectMenu, searchQuery }) {
   const router = useRouter();
@@ -19,31 +22,103 @@ export default function ClientManager({ initialPosts, activeSport, currentView, 
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(initialHasMore);
 
-  const handleSelectItem = (item) => {
-    if (item) {
-      setSelectedItem(item);
-      const itemView = item.view || (item.type === 'article' ? 'articles' : item.type === 'podcast' ? 'podcasts' : 'videos');
-      
-      const sportPrefix = item.sport === 'All' ? '' : `/${item.sport.toLowerCase()}`;
-      const newPath = `${sportPrefix}/${itemView}/${item.slug}`;
-      window.history.pushState(null, '', newPath);
-    } else {
+  // In-memory cache & race-condition guard for on-demand article loading (used by SearchResults)
+  const articleCacheRef = useRef({});
+  const activeSlugRef = useRef(autoOpenItem?.slug || null);
+
+  const handleSelectItem = async (item) => {
+    if (!item) {
+      activeSlugRef.current = null;
       setSelectedItem(null);
       
       // If we exit a modal from the search page, go back to the search URL, otherwise base path.
       if (currentView === 'search') {
          const sportPrefix = activeSport === 'All' ? '' : `/${activeSport.toLowerCase()}`;
-         window.history.pushState(null, '', `${sportPrefix}/search?q=${encodeURIComponent(searchQuery)}`);
+         window.history.pushState(null, '', `${sportPrefix}/search?q=${encodeURIComponent(searchQuery || '')}`);
       } else {
          const sportPrefix = activeSport === 'All' ? '' : `/${activeSport.toLowerCase()}`;
          const basePath = `${sportPrefix}/${currentView}`;
          window.history.pushState(null, '', basePath);
       }
+      return;
     }
+
+    const itemView = item.view || (item.type === 'article' ? 'articles' : item.type === 'podcast' ? 'podcasts' : 'videos');
+    const sportPrefix = !item.sport || item.sport === 'All' ? '' : `/${item.sport.toLowerCase()}`;
+    const newPath = `${sportPrefix}/${itemView}/${item.slug}`;
+    window.history.pushState(null, '', newPath);
+    activeSlugRef.current = item.slug;
+
+    // On-demand fetch for lightweight article cards (keeps Search page responses well under 2MB)
+    if (item.type === 'article' && item.needsContent) {
+      const cached = articleCacheRef.current[item.slug];
+      if (cached) {
+        setSelectedItem({
+          ...item,
+          content: cached.content,
+          youtubeId: cached.youtubeId || item.youtubeId,
+          needsContent: false,
+        });
+        return;
+      }
+
+      // Open modal immediately while fetching full article body in the background
+      setSelectedItem({
+        ...item,
+        content: '<p>Loading full article...</p>',
+      });
+
+      try {
+        const res = await fetch(`/api/wp/post?slug=${encodeURIComponent(item.slug)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        if (data?.success && typeof data.content === 'string') {
+          articleCacheRef.current[item.slug] = {
+            content: data.content,
+            youtubeId: data.youtubeId || null,
+          };
+
+          if (activeSlugRef.current === item.slug) {
+            setSelectedItem((prev) =>
+              prev && prev.slug === item.slug
+                ? {
+                    ...prev,
+                    content: data.content,
+                    youtubeId: data.youtubeId || prev.youtubeId,
+                    needsContent: false,
+                  }
+                : prev
+            );
+          }
+          return;
+        }
+        throw new Error('Missing article content');
+      } catch (err) {
+        console.error('Failed to load article body on demand:', err);
+        if (activeSlugRef.current === item.slug) {
+          const safeExcerpt = sanitize(item.excerpt || 'Unable to load the full article right now.');
+          setSelectedItem((prev) =>
+            prev && prev.slug === item.slug
+              ? {
+                  ...prev,
+                  content: `<p>${safeExcerpt}</p><p>Unable to load the full article right now. Please try refreshing the page.</p>`,
+                }
+              : prev
+          );
+        }
+      }
+      return;
+    }
+
+    setSelectedItem(item);
   };
 
   useEffect(() => {
-    if (autoOpenItem) setSelectedItem(autoOpenItem);
+    if (autoOpenItem) {
+      activeSlugRef.current = autoOpenItem.slug || null;
+      setSelectedItem(autoOpenItem);
+    }
   }, [autoOpenItem]);
 
   useEffect(() => {
@@ -118,7 +193,7 @@ export default function ClientManager({ initialPosts, activeSport, currentView, 
         </div>
       </div>
       {selectedItem && (
-        <ContentModal selectedItem={selectedItem} setSelectedItem={() => handleSelectItem(null)} videos={timelinePosts} />
+        <ContentModal selectedItem={selectedItem} setSelectedItem={handleSelectItem} videos={timelinePosts} />
       )}
     </>
   );

@@ -138,6 +138,10 @@ export default function PlayerClient({ playerName, rawSlug, espnData, content, p
   const [isOmfgLoading, setIsOmfgLoading] = useState(true);
   const [activeOmfgTab, setActiveOmfgTab] = useState('overview'); // overview, ros, career
   
+  // In-memory cache & race-condition guard for on-demand article loading
+  const articleCacheRef = useRef({});
+  const activeSlugRef = useRef(null);
+
   // Refs for carousel scrolling
   const articlesRef = useRef(null);
   const videosRef = useRef(null);
@@ -146,22 +150,91 @@ export default function PlayerClient({ playerName, rawSlug, espnData, content, p
 
   const targetPlayerName = normalizeName(espnData?.fullName || espnData?.displayName || playerName);
 
-  const handleSetSelectedItem = (item) => {
-    if (item) {
-      const sportPath = item.sport.toLowerCase();
-      const typePath = `${item.type}s`; 
-      const itemUrl = `/${sportPath}/${typePath}/${item.slug}`;
-      window.history.pushState({ modal: true }, '', itemUrl);
-      setSelectedItem(item);
-    } else {
+  const handleSetSelectedItem = async (item) => {
+    if (!item) {
+      activeSlugRef.current = null;
       window.history.pushState(null, '', `/player/${rawSlug}`);
       setSelectedItem(null);
+      return;
     }
+
+    const sportPath = (item.sport || 'all').toLowerCase();
+    const typePath = `${item.type}s`; 
+    const itemUrl = `/${sportPath}/${typePath}/${item.slug}`;
+    window.history.pushState({ modal: true }, '', itemUrl);
+    activeSlugRef.current = item.slug;
+
+    // On-demand fetch for article bodies so the player page itself stays lightweight and cached
+    if (item.type === 'article' && item.needsContent) {
+      const cached = articleCacheRef.current[item.slug];
+      if (cached) {
+        setSelectedItem({
+          ...item,
+          content: cached.content,
+          youtubeId: cached.youtubeId || item.youtubeId,
+          needsContent: false,
+        });
+        return;
+      }
+
+      // Open modal immediately while fetching full article content in the background
+      setSelectedItem({
+        ...item,
+        content: '<p>Loading full article...</p>',
+      });
+
+      try {
+        const res = await fetch(`/api/wp/post?slug=${encodeURIComponent(item.slug)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        if (data?.success && typeof data.content === 'string') {
+          articleCacheRef.current[item.slug] = {
+            content: data.content,
+            youtubeId: data.youtubeId || null,
+          };
+
+          if (activeSlugRef.current === item.slug) {
+            setSelectedItem((prev) =>
+              prev && prev.slug === item.slug
+                ? {
+                    ...prev,
+                    content: data.content,
+                    youtubeId: data.youtubeId || prev.youtubeId,
+                    needsContent: false,
+                  }
+                : prev
+            );
+          }
+          return;
+        }
+        throw new Error('Missing article content');
+      } catch (err) {
+        console.error('Failed to load article body on demand:', err);
+        if (activeSlugRef.current === item.slug) {
+          const safeExcerpt = sanitize(item.excerpt || 'Unable to load the full article right now.');
+          setSelectedItem((prev) =>
+            prev && prev.slug === item.slug
+              ? {
+                  ...prev,
+                  content: `<p>${safeExcerpt}</p><p>Unable to load the full article right now. Please try refreshing the page.</p>`,
+                }
+              : prev
+          );
+        }
+      }
+      return;
+    }
+
+    setSelectedItem(item);
   };
 
   useEffect(() => {
     const handlePopState = () => {
-      if (selectedItem) setSelectedItem(null);
+      if (selectedItem) {
+        activeSlugRef.current = null;
+        setSelectedItem(null);
+      }
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);

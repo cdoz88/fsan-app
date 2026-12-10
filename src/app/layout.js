@@ -27,7 +27,7 @@ export default async function RootLayout({ children }) {
     host === "www.fsan.com";
 
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         {/* 1. ClickRank SEO Script (Server-rendered for instant crawler verification) */}
         {isMainFsanDomain && (
