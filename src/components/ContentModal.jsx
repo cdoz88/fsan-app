@@ -18,14 +18,32 @@ const sanitizeDescription = (dirty) => sanitizeHtml(dirty, {
     }
 });
 
+// Hardened rich-text sanitizer: blocks all <script> tags (preventing XSS) while preserving
+// safe markup for YouTube iframes, Getty Images containers, and X/Twitter blockquote embeds.
 const sanitizeRichText = (dirty) => sanitizeHtml(dirty, { 
-    allowedTags: sanitizeHtml.defaults.allowedTags.concat([ 'iframe', 'script', 'img' ]),
+    allowedTags: sanitizeHtml.defaults.allowedTags.concat([ 'iframe', 'img', 'figure', 'figcaption' ]),
     allowedAttributes: {
         ...sanitizeHtml.defaults.allowedAttributes,
-        iframe: ['src', 'width', 'height', 'frameborder', 'allow', 'allowfullscreen', 'style'],
-        script: ['src', 'async', 'id'],
-        img: ['src', 'alt', 'className']
-    }
+        a: ['href', 'name', 'target', 'rel', 'class', 'id', 'style'],
+        blockquote: ['class', 'cite', 'data-theme', 'data-lang', 'data-dnt', 'data-conversation', 'data-cards'],
+        div: ['class', 'id', 'style'],
+        figure: ['class'],
+        figcaption: ['class'],
+        iframe: ['src', 'width', 'height', 'frameborder', 'allow', 'allowfullscreen', 'style', 'title'],
+        img: ['src', 'alt', 'width', 'height', 'class', 'loading']
+    },
+    allowedIframeHostnames: [
+        'www.youtube.com',
+        'youtube.com',
+        'www.youtube-nocookie.com',
+        'youtu.be',
+        'embed.gettyimages.com',
+        'platform.twitter.com',
+        'embed.acast.com',
+        'widget.spreaker.com',
+        'player.vimeo.com',
+        'open.spotify.com'
+    ]
 });
 
 // 🚀 BULLETPROOF FALLBACK: Direct DOM Mutation Quality Ladder
@@ -158,28 +176,43 @@ const ArticleContent = React.memo(function ArticleContent({ content, sportThemeH
       const container = document.getElementById('article-content-container');
       if (!container) return;
 
-      const scripts = container.getElementsByTagName('script');
-      Array.from(scripts).forEach((oldScript) => {
-        const newScript = document.createElement('script');
-        Array.from(oldScript.attributes).forEach((attr) => {
-          newScript.setAttribute(attr.name, attr.value);
-        });
-        if (oldScript.innerHTML) {
-          newScript.appendChild(document.createTextNode(oldScript.innerHTML));
+      // 1. Safe on-demand loader for Getty Images embeds
+      if (container.querySelector('.gettyimages-embed, .gie-single')) {
+        if (!document.getElementById('getty-script')) {
+          const script = document.createElement('script');
+          script.id = 'getty-script';
+          script.src = 'https://embed.gettyimages.com/embed/5/2';
+          script.async = true;
+          document.body.appendChild(script);
+        } else if (window.getty) {
+          try { window.getty.Init(); } catch (e) {}
         }
-        oldScript.parentNode.replaceChild(newScript, oldScript);
-      });
-
-      if (container.querySelector('.gettyimages-embed') && !document.getElementById('getty-script')) {
-        const script = document.createElement('script');
-        script.id = 'getty-script';
-        script.src = "https://embed.gettyimages.com/embed/5/2";
-        script.async = true;
-        document.body.appendChild(script);
-      } else if (window.getty) {
-        try { window.getty.Init(); } catch(e) {}
       }
 
+      // 2. Safe on-demand loader for X / Twitter blockquote embeds
+      const tweetEmbeds = container.querySelectorAll('.twitter-tweet, .twitter-video');
+      if (tweetEmbeds.length > 0) {
+        tweetEmbeds.forEach((el) => {
+          if (!el.getAttribute('data-theme')) {
+            el.setAttribute('data-theme', 'dark');
+          }
+        });
+
+        if (window.twttr?.widgets?.load) {
+          try { window.twttr.widgets.load(container); } catch (e) {}
+        } else if (!document.getElementById('twitter-wjs')) {
+          const script = document.createElement('script');
+          script.id = 'twitter-wjs';
+          script.src = 'https://platform.twitter.com/widgets.js';
+          script.async = true;
+          script.onload = () => {
+            try { window.twttr?.widgets?.load(container); } catch (e) {}
+          };
+          document.body.appendChild(script);
+        }
+      }
+
+      // 3. Player profile link conversion for reference.com links
       const seenPlayers = new Set();
       const links = container.querySelectorAll('a');
       
