@@ -9,6 +9,15 @@ import MeteredArticle from './MeteredArticle';
 import sanitizeHtml from 'sanitize-html';
 
 const sanitize = (dirty) => sanitizeHtml(dirty, { allowedTags: [], allowedAttributes: {} });
+
+const sanitizeDescription = (dirty) => sanitizeHtml(dirty, {
+    allowedTags: sanitizeHtml.defaults.allowedTags,
+    allowedAttributes: {
+        ...sanitizeHtml.defaults.allowedAttributes,
+        a: ['href', 'name', 'target', 'rel', 'style']
+    }
+});
+
 const sanitizeRichText = (dirty) => sanitizeHtml(dirty, { 
     allowedTags: sanitizeHtml.defaults.allowedTags.concat([ 'iframe', 'script', 'img' ]),
     allowedAttributes: {
@@ -366,7 +375,7 @@ const VideoModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
           <ShareButtons handleShare={handleShare} handleCopy={handleCopy} copied={copied} />
         </div>
         <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.title) }} />
-        <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.content) }} />
+        <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: sanitizeDescription(selectedItem.content) }} />
       </div>
     </div>
     
@@ -450,7 +459,7 @@ const ShortModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
           <div className="mb-6 pb-6 border-b border-gray-800">
             <ShareButtons handleShare={handleShare} handleCopy={handleCopy} copied={copied} btnSize="w-10 h-10" iconSize={16} />
           </div>
-          <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 [&_strong]:font-bold [&_strong]:text-gray-100 [&_h1]:text-white [&_h1]:font-black [&_h2]:text-white [&_h2]:font-black [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.content) }} />
+          <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 [&_strong]:font-bold [&_strong]:text-gray-100 [&_h1]:text-white [&_h1]:font-black [&_h2]:text-white [&_h2]:font-black [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitizeDescription(selectedItem.content) }} />
         </div>
       </div>
       <div className="bg-[#1a1a1a] border-t border-gray-800 shrink-0 flex flex-col">
@@ -532,7 +541,7 @@ const PodcastModalLayout = ({ selectedItem, handleShare, handleCopy, copied }) =
         <ShareButtons handleShare={handleShare} handleCopy={handleCopy} copied={copied} btnSize="w-8 h-8" iconSize={14} />
       </div>
       <h1 className="text-2xl sm:text-3xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.title) }} />
-      <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 pb-4" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.content) }} />
+      <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 pb-4" dangerouslySetInnerHTML={{ __html: sanitizeDescription(selectedItem.content) }} />
     </div>
   </div>
 );
@@ -627,25 +636,15 @@ export default function ContentModal({ selectedItem, setSelectedItem, videos }) 
     return () => clearInterval(interval);
   }, [isAuthed, status, videoOverlayActive]);
 
+  // Fetch Global Ads via Cached Next.js API Route
   useEffect(() => {
     const fetchAds = async () => {
-      const query = `
-        query GetGlobalAds {
-          globalAds {
-            id headline subtext buttonText buttonLink bgColor bgColor2 bgGradientType btnColor btnTextColor borderColor pattern bgImage fgImage sport pages placements startDate endDate
-          }
-        }
-      `;
       try {
-        const res = await fetch(`https://admin.fsan.com/graphql`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query }),
-          cache: 'no-store'
-        });
+        const res = await fetch('/api/wp/ads');
+        if (!res.ok) return;
         const json = await res.json();
-        if (json?.data?.globalAds) {
-          setGlobalAds(json.data.globalAds);
+        if (json?.globalAds) {
+          setGlobalAds(json.globalAds);
         }
       } catch (e) {
         console.error("Failed to fetch ads", e);

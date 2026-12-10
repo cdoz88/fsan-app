@@ -197,24 +197,15 @@ export default function ArticlesArchive({ articles, activeSport, setSelectedItem
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
+  // Fetch Global Ads via Cached Next.js API Route
   useEffect(() => {
     const fetchAds = async () => {
-      const query = `
-        query GetGlobalAds {
-          globalAds {
-            id headline subtext buttonText buttonLink bgColor bgColor2 bgGradientType btnColor btnTextColor borderColor pattern bgImage fgImage sport pages placements startDate endDate
-          }
-        }
-      `;
       try {
-        const res = await fetch('https://admin.fsan.com/graphql', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query }),
-        });
+        const res = await fetch('/api/wp/ads');
+        if (!res.ok) return;
         const json = await res.json();
-        if (json?.data?.globalAds) {
-          setGlobalAds(json.data.globalAds);
+        if (json?.globalAds) {
+          setGlobalAds(json.globalAds);
         }
       } catch (e) {
         console.error("Failed to fetch ads", e);
@@ -367,7 +358,7 @@ export default function ArticlesArchive({ articles, activeSport, setSelectedItem
         <button 
           onClick={loadMorePosts}
           disabled={isLoadingMore}
-          className={`w-full py-4 mt-8 border border-gray-700 rounded-lg text-sm font-bold uppercase tracking-widest transition-colors bg-[#1a1a1a] flex items-center justify-center gap-3 ${isLoadingMore ? 'opacity-50 cursor-not-allowed' : `${theme.hoverText}${theme.hoverBorder}`}`}
+          className={`w-full py-4 mt-8 border border-gray-700 rounded-lg text-sm font-bold uppercase tracking-widest transition-colors bg-[#1a1a1a] flex items-center justify-center gap-3 ${isLoadingMore ? 'opacity-50 cursor-not-allowed' : `${theme.hoverText} ${theme.hoverBorder}`}`}
         >
           {isLoadingMore ? <><Loader2 size={18} className="animate-spin" /> Fetching Older Articles...</> : 'Load Older Articles'}
         </button>

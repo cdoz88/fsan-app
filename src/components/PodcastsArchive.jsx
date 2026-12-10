@@ -104,10 +104,12 @@ const LineupCard = ({ item, setSelectedItem }) => (
   </Link>
 );
 
+// NEW: EpisodeCard component for rendering individual episodes in a list format
 const EpisodeCard = ({ item, setSelectedItem, activeSport, masterPodcasts }) => {
   const itemTheme = themes[item.sport] || themes.All;
   let displayImage = item.imageUrl;
   
+  // Inherit the Master Show's artwork if the episode lacks its own image
   if (!displayImage && masterPodcasts) {
      const genericSlugs = ['all', 'football', 'basketball', 'baseball', 'podcast', 'podcasts', 'pod-episode', 'football-pod-episode', 'basketball-pod-episode', 'baseball-pod-episode', 'football-podcast', 'podcast-basketball', 'podcast-baseball', 'uncategorized'];
      const parentShow = masterPodcasts.find(m => {
@@ -147,28 +149,21 @@ const EpisodeCard = ({ item, setSelectedItem, activeSport, masterPodcasts }) => 
   );
 };
 
+// --- MAIN COMPONENT ---
+
 export default function PodcastsArchive({ podcasts, episodes = [], activeSport, setSelectedItem, loadMorePosts, isLoadingMore, hasMore }) {
   const theme = themes[activeSport] || themes.All;
   const [globalAds, setGlobalAds] = useState([]);
 
+  // Fetch Global Ads via Cached Next.js API Route
   useEffect(() => {
     const fetchAds = async () => {
-      const query = `
-        query GetGlobalAds {
-          globalAds {
-            id headline subtext buttonText buttonLink bgColor bgColor2 bgGradientType btnColor btnTextColor borderColor pattern bgImage fgImage sport pages placements startDate endDate
-          }
-        }
-      `;
       try {
-        const res = await fetch('https://admin.fsan.com/graphql', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query }),
-        });
+        const res = await fetch('/api/wp/ads');
+        if (!res.ok) return;
         const json = await res.json();
-        if (json?.data?.globalAds) {
-          setGlobalAds(json.data.globalAds);
+        if (json?.globalAds) {
+          setGlobalAds(json.globalAds);
         }
       } catch (e) {
         console.error("Failed to fetch dynamic ads", e);
@@ -196,12 +191,14 @@ export default function PodcastsArchive({ podcasts, episodes = [], activeSport, 
     return true; 
   });
 
+  // Categorize by Placement
   const headerAds = activeAds.filter(ad => ad.placements?.includes('header'));
   const sidebarAds = activeAds.filter(ad => ad.placements?.includes('inline'));
 
   return (
     <div className="flex flex-col w-full pt-6 pb-16 animate-in fade-in duration-300">
       
+      {/* HEADER SECTION */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 mb-8 pb-4 border-b border-gray-800">
         
         <div className="shrink-0 mr-4">
@@ -218,11 +215,13 @@ export default function PodcastsArchive({ podcasts, episodes = [], activeSport, 
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         
+        {/* PODCAST GRID */}
         <div className="lg:col-span-9">
           <div className="grid grid-cols-2 md:grid-cols-3 gap-6">
             {podcasts.map(pod => <LineupCard key={pod.id} item={pod} setSelectedItem={setSelectedItem} />)}
           </div>
           
+          {/* RECENT EPISODES SECTION */}
           {episodes.length > 0 && (
             <div className="mt-12 w-full">
               <div className="flex items-center gap-4 mb-8">
@@ -251,6 +250,7 @@ export default function PodcastsArchive({ podcasts, episodes = [], activeSport, 
           )}
         </div>
 
+        {/* AD SIDEBAR COLUMN */}
         <div className="lg:col-span-3 flex flex-col gap-6 sticky top-24">
           {sidebarAds.length > 0 ? (
             sidebarAds.map((ad) => (
