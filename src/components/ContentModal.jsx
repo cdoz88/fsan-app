@@ -6,6 +6,18 @@ import { themes } from '../utils/theme.js';
 import { useSession } from 'next-auth/react';
 import AuthModal from './AuthModal';
 import MeteredArticle from './MeteredArticle';
+import sanitizeHtml from 'sanitize-html';
+
+const sanitize = (dirty) => sanitizeHtml(dirty, { allowedTags: [], allowedAttributes: {} });
+const sanitizeRichText = (dirty) => sanitizeHtml(dirty, { 
+    allowedTags: sanitizeHtml.defaults.allowedTags.concat([ 'iframe', 'script', 'img' ]),
+    allowedAttributes: {
+        ...sanitizeHtml.defaults.allowedAttributes,
+        iframe: ['src', 'width', 'height', 'frameborder', 'allow', 'allowfullscreen', 'style'],
+        script: ['src', 'async', 'id'],
+        img: ['src', 'alt', 'className']
+    }
+});
 
 // 🚀 BULLETPROOF FALLBACK: Direct DOM Mutation Quality Ladder
 const SafeImage = ({ src, className, alt = "", loading }) => {
@@ -212,7 +224,7 @@ const ArticleContent = React.memo(function ArticleContent({ content, sportThemeH
         [&_a]:underline [&_a]:transition-colors [&_a]:text-[var(--theme-color)] hover:[&_a]:text-white
         [&_img]:rounded-xl [&_img]:shadow-xl [&_img]:my-8 [&_img]:w-full [&_img]:object-cover
       `} 
-      dangerouslySetInnerHTML={{ __html: content }} 
+      dangerouslySetInnerHTML={{ __html: sanitizeRichText(content) }} 
     />
   );
 });
@@ -353,8 +365,8 @@ const VideoModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
           </div>
           <ShareButtons handleShare={handleShare} handleCopy={handleCopy} copied={copied} />
         </div>
-        <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: selectedItem.title }} />
-        <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: selectedItem.content }} />
+        <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.title) }} />
+        <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.content) }} />
       </div>
     </div>
     
@@ -373,7 +385,7 @@ const VideoModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
               </div>
             </div>
             <div>
-              <h4 className={`text-xs sm:text-sm font-bold leading-tight text-gray-300 group-hover:${themes[v.sport]?.text || 'text-white'} transition-colors line-clamp-2`} dangerouslySetInnerHTML={{ __html: v.title }} />
+              <h4 className={`text-xs sm:text-sm font-bold leading-tight text-gray-300 group-hover:${themes[v.sport]?.text || 'text-white'} transition-colors line-clamp-2`} dangerouslySetInnerHTML={{ __html: sanitize(v.title) }} />
               <p className="text-[10px] text-gray-500 mt-1">{v.date}</p>
             </div>
           </div>
@@ -391,7 +403,7 @@ const VideoModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
               <PlayCircle size={16} className="text-white/50 z-10" />
             </div>
             <div className="flex flex-col justify-center">
-              <h4 className={`text-xs font-bold leading-tight group-hover:${themes[v.sport]?.text || 'text-white'} line-clamp-2`} dangerouslySetInnerHTML={{ __html: v.title }} />
+              <h4 className={`text-xs font-bold leading-tight group-hover:${themes[v.sport]?.text || 'text-white'} line-clamp-2`} dangerouslySetInnerHTML={{ __html: sanitize(v.title) }} />
             </div>
           </div>
         ))}
@@ -434,11 +446,11 @@ const ShortModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
             <span className={`w-2 h-2 rounded-full ${themes[selectedItem.sport]?.bg || 'bg-gray-500'}`}></span>
             <span className="text-gray-400 font-bold text-[10px] uppercase tracking-wider">{selectedItem.date}</span>
           </div>
-          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: selectedItem.title }} />
+          <h1 className="text-2xl sm:text-3xl lg:text-4xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.title) }} />
           <div className="mb-6 pb-6 border-b border-gray-800">
             <ShareButtons handleShare={handleShare} handleCopy={handleCopy} copied={copied} btnSize="w-10 h-10" iconSize={16} />
           </div>
-          <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 [&_strong]:font-bold [&_strong]:text-gray-100 [&_h1]:text-white [&_h1]:font-black [&_h2]:text-white [&_h2]:font-black [&_a]:underline" dangerouslySetInnerHTML={{ __html: selectedItem.content }} />
+          <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 [&_strong]:font-bold [&_strong]:text-gray-100 [&_h1]:text-white [&_h1]:font-black [&_h2]:text-white [&_h2]:font-black [&_a]:underline" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.content) }} />
         </div>
       </div>
       <div className="bg-[#1a1a1a] border-t border-gray-800 shrink-0 flex flex-col">
@@ -453,7 +465,7 @@ const ShortModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
                 <PlayCircle size={24} className="text-white/60 z-10 group-hover:text-white group-hover:scale-110 transition-all" />
               </div>
               <div>
-                <h4 className={`text-[10px] font-bold leading-tight text-gray-300 group-hover:${themes[v.sport]?.text || 'text-white'} transition-colors line-clamp-2`} dangerouslySetInnerHTML={{ __html: v.title }} />
+                <h4 className={`text-[10px] font-bold leading-tight text-gray-300 group-hover:${themes[v.sport]?.text || 'text-white'} transition-colors line-clamp-2`} dangerouslySetInnerHTML={{ __html: sanitize(v.title) }} />
               </div>
             </div>
           ))}
@@ -463,7 +475,7 @@ const ShortModalLayout = ({ selectedItem, videos, setSelectedItem, handleShare, 
   );
 };
 
-// 🚀 RESTORED: Podcast Modal Layout logic exactly as it was!
+// 🚀 RESTORED: Podcast Modal Layout logic
 const PodcastModalLayout = ({ selectedItem, handleShare, handleCopy, copied }) => (
   <div className="flex flex-col lg:flex-row h-full min-h-0 overflow-y-auto lg:overflow-hidden">
     <div className="flex-none lg:flex-1 bg-[#0a0a0a] flex flex-col items-center justify-center lg:border-r border-gray-800 p-4 sm:p-6 relative min-h-0">
@@ -519,8 +531,8 @@ const PodcastModalLayout = ({ selectedItem, handleShare, handleCopy, copied }) =
         </div>
         <ShareButtons handleShare={handleShare} handleCopy={handleCopy} copied={copied} btnSize="w-8 h-8" iconSize={14} />
       </div>
-      <h1 className="text-2xl sm:text-3xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: selectedItem.title }} />
-      <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 pb-4" dangerouslySetInnerHTML={{ __html: selectedItem.content }} />
+      <h1 className="text-2xl sm:text-3xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.title) }} />
+      <div className="text-gray-300 text-sm whitespace-pre-wrap leading-relaxed flex-1 pb-4" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.content) }} />
     </div>
   </div>
 );
@@ -548,7 +560,7 @@ const ArticleModalLayout = ({ selectedItem, handleShare, handleCopy, copied, isA
             {selectedItem.date}
           </span>
         </div>
-        <h1 className="text-3xl md:text-5xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: selectedItem.title }} />
+        <h1 className="text-3xl md:text-5xl font-black text-white mb-6 leading-tight drop-shadow-lg" dangerouslySetInnerHTML={{ __html: sanitize(selectedItem.title) }} />
         <div className="flex items-center gap-4 border-b border-gray-800 pb-6 mb-8 bg-[#121212]/80 p-4 rounded-xl backdrop-blur-sm">
           <div className="w-12 h-12 rounded-full bg-gray-700 border border-gray-600 flex items-center justify-center font-bold text-gray-400 overflow-hidden shrink-0">
             {selectedItem.author?.avatar ? (
@@ -680,7 +692,7 @@ export default function ContentModal({ selectedItem, setSelectedItem, videos }) 
   };
 
   return (
-    <div className="fixed inset-0 z-[110] bg-black/95 backdrop-blur-sm flex justify-center items-center p-4 sm:p-6 overflow-hidden">
+    <div className="fixed inset-0 z-[200] bg-black/95 backdrop-blur-sm flex justify-center items-center p-4 sm:p-6 overflow-hidden">
       <div className="fixed inset-0" onClick={() => setSelectedItem(null)}></div>
       <div className={`relative z-10 w-full animate-in fade-in zoom-in-95 duration-200 ${selectedItem.type === 'article' ? 'max-w-4xl' : 'max-w-6xl'} h-[95vh] flex flex-col`}>
         
