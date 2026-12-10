@@ -1,3 +1,89 @@
+const ALLOWED_WP_HOST = 'admin.fsan.com';
+const DEFAULT_TIMEOUT_MS = 8000;
+const DEFAULT_RETRIES = 1;
+const DEFAULT_RETRY_DELAY_MS = 350;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const isRetryableStatus = (status) => status === 502 || status === 503 || status === 504;
+
+const isRetryableError = (error) => {
+  if (!error) return false;
+  const code = error?.cause?.code || error?.code || '';
+  const name = error?.name || '';
+  const message = String(error?.message || '').toLowerCase();
+
+  return (
+    name === 'AbortError' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_SOCKET' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    message.includes('fetch failed') ||
+    message.includes('terminated') ||
+    message.includes('other side closed')
+  );
+};
+
+// Strict host-validated fetch with timeout and 1 automatic retry for transient Hostinger socket drops
+async function fetchWithRetry(
+  url,
+  options = {},
+  {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    retries = DEFAULT_RETRIES,
+    retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+  } = {}
+) {
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(url);
+  } catch {
+    throw new Error('Invalid WordPress request URL');
+  }
+
+  // Rafter SSRF Safeguard: only allow HTTPS requests to admin.fsan.com
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== ALLOWED_WP_HOST) {
+    throw new Error(`Blocked disallowed outbound host: ${parsedUrl.hostname}`);
+  }
+
+  let lastError = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const res = await fetch(parsedUrl.toString(), {
+        ...options,
+        signal: controller.signal,
+      });
+
+      clearTimeout(timeoutId);
+
+      // Retry once on transient gateway errors (502/503/504), never on 4xx firewall/auth errors
+      if (isRetryableStatus(res.status) && attempt < retries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+
+      return res;
+    } catch (error) {
+      clearTimeout(timeoutId);
+      lastError = error;
+
+      if (attempt < retries && isRetryableError(error)) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+
+      throw error;
+    }
+  }
+
+  throw lastError;
+}
+
 const decodeWP = (text) => {
   if (!text) return '';
   return text.replace(/\[vc_raw_html[^\]]*\](.*?)\[\/vc_raw_html\]/gi, (match, b64) => {
@@ -203,7 +289,7 @@ export const fetchPosts = async (activeSport, targetType, currentPage = 1) => {
 
     const responses = await Promise.all(
       endpoints.map(url =>
-        fetch(url, fetchOptions).catch((err) => {
+        fetchWithRetry(url, fetchOptions).catch((err) => {
           console.error(`WP feed network error for ${url}:`, err.message);
           return null;
         })
@@ -223,7 +309,12 @@ export const fetchPosts = async (activeSport, targetType, currentPage = 1) => {
       if (res && res.ok) {
         const contentType = res.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
-          return await res.json();
+          try {
+            return await res.json();
+          } catch (err) {
+            console.warn('WP feed JSON stream interrupted:', err.message);
+            return [];
+          }
         }
       }
       return [];
@@ -271,7 +362,7 @@ export async function fetchGraphQL(query, variables = {}) {
   }
 
   try {
-    const res = await fetch(WP_GRAPHQL_URL, {
+    const res = await fetchWithRetry(WP_GRAPHQL_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
