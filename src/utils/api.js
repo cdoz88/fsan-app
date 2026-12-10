@@ -171,40 +171,51 @@ export const fetchPosts = async (activeSport, targetType, currentPage = 1) => {
   try {
     let rawPosts = [];
     let totalPages = 1;
-    // Cache feed responses for 5 minutes to protect Hostinger CPU
+    // Cache feed responses for 5 minutes and keep batch sizes under Next.js's 2MB Data Cache limit
     const fetchOptions = { next: { revalidate: 300 } }; 
 
-    const apiSport = activeSport;
+    const safeSport = encodeURIComponent(activeSport || 'All');
+    const safeType = encodeURIComponent(targetType || 'articles');
+    const safePage = Math.max(1, parseInt(currentPage, 10) || 1);
     let endpoints = [];
 
     if (targetType === 'all') {
       endpoints = [
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=${currentPage}&sport=${apiSport}&type=articles`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=videos`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=${currentPage}&sport=${apiSport}&type=podcasts`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=1&sport=All&type=shows`
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=12&page=${safePage}&sport=${safeSport}&type=articles`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=24&page=${safePage}&sport=${safeSport}&type=videos`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=12&page=${safePage}&sport=${safeSport}&type=podcasts`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=20&page=1&sport=All&type=shows`
       ];
     } else if (targetType === 'podcasts') {
+      // Keeps the Racing/Golf catch-all logic while cutting payload size to avoid Hostinger CPU spikes
       endpoints = [
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=podcasts`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=${currentPage}&sport=${apiSport}&type=articles`, 
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=1&sport=All&type=shows`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=40&page=2&sport=All&type=shows`
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=15&page=${safePage}&sport=${safeSport}&type=podcasts`,
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=15&page=${safePage}&sport=${safeSport}&type=articles`, 
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=30&page=1&sport=All&type=shows`
       ];
     } else {
-      const fetchLimit = targetType === 'videos' ? 60 : 40;
+      // Single-page fetch keeps payload fast and under the 2MB Next.js cache limit
+      const fetchLimit = targetType === 'videos' ? 24 : targetType === 'shorts' ? 20 : 15;
       endpoints = [
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${currentPage}&sport=${apiSport}&type=${targetType}`,
-        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${currentPage + 1}&sport=${apiSport}&type=${targetType}`
+        `https://admin.fsan.com/wp-json/fsan/v1/feed?per_page=${fetchLimit}&page=${safePage}&sport=${safeSport}&type=${safeType}`
       ];
     }
 
-    const responses = await Promise.all(endpoints.map(url => fetch(url, fetchOptions).catch(() => null)));
+    const responses = await Promise.all(
+      endpoints.map(url =>
+        fetch(url, fetchOptions).catch((err) => {
+          console.error(`WP feed network error for ${url}:`, err.message);
+          return null;
+        })
+      )
+    );
     
-    responses.forEach(res => {
+    responses.forEach((res, idx) => {
       if (res && res.ok) {
         const tp = parseInt(res.headers.get('X-WP-TotalPages') || '1', 10);
         if (tp > totalPages) totalPages = tp;
+      } else if (res) {
+        console.warn(`WP feed returned HTTP ${res.status} for ${endpoints[idx]}`);
       }
     });
 
