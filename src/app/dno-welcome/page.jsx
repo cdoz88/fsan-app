@@ -15,28 +15,17 @@ export default function DnoWelcomePage() {
     setLoading(true);
     setError('');
 
-    // 🚀 1. SILENT PRE-LOGIN UPGRADE CHECK
-    // We send the email/username to WordPress to instantly upgrade them IF they are a legacy user.
-    // This ensures that when they log in a second later, their session token is perfectly accurate.
+    // 🚀 1. SILENT PRE-LOGIN UPGRADE CHECK (SERVER-SIDE PROXY)
+    // Routes through /api/scl so WP_WEBHOOK_SECRET stays strictly on the server
+    // and never leaks to the browser bundle.
     try {
-      const query = `
-        mutation ClaimLegacyTrial {
-          claimLegacyTrial(
-            input: {
-              identifier: "${email}",
-              secret: "fsan_super_secret_webhook_key_2026"
-            }
-          ) {
-            success
-            message
-          }
-        }
-      `;
-
-      await fetch('https://admin.fsan.com/graphql', {
+      await fetch('/api/scl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query }),
+        body: JSON.stringify({
+          action: 'claim-legacy-trial',
+          identifier: email.trim(),
+        }),
       });
     } catch (err) {
       console.warn('Silent legacy trial check failed:', err);
