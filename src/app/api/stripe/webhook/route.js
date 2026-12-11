@@ -24,6 +24,18 @@ const KNOWN_PURCHASE_TYPES = new Set([
 ]);
 
 /**
+ * Sanitizes custom donor/business display names from webhook metadata.
+ */
+function sanitizeDonorName(rawName) {
+  if (typeof rawName !== 'string') return '';
+  return rawName
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, 60);
+}
+
+/**
  * Helper to execute parameterized GraphQL mutations against WordPress safely
  * without interpolating untrusted strings into the query body.
  */
@@ -110,7 +122,7 @@ export async function POST(req) {
         );
       }
 
-      // Parse integers/booleans strictly before sending to WordPress
+      // Parse integers/booleans/strings strictly before sending to WordPress
       const parsedUserId = parseInt(metadata.wpUserId || '0', 10);
       const wpUserId = Number.isInteger(parsedUserId) && parsedUserId >= 0 ? parsedUserId : 0;
 
@@ -118,8 +130,11 @@ export async function POST(req) {
       const ticketQuantity =
         Number.isInteger(parsedTicketQty) && parsedTicketQty > 0 ? parsedTicketQty : 1;
 
-      // Guest donations (wpUserId === 0) are always treated as anonymous
-      const isAnonymous = wpUserId === 0 ? true : metadata.isAnonymous === 'true';
+      const donorName = sanitizeDonorName(metadata.donorName || '');
+
+      // Guest donations (wpUserId === 0) without a custom donorName are treated as anonymous
+      const isAnonymous =
+        metadata.isAnonymous === 'true' || (wpUserId === 0 && donorName === '');
 
       // Safeguard: Tickets and Subscriptions MUST have a real logged-in WordPress User ID (> 0)
       const requiresUserAccount =
@@ -138,15 +153,19 @@ export async function POST(req) {
         );
       }
 
+      // Track any WordPress GraphQL sync errors so we return 500 instead of silently returning 200 OK
+      const syncErrors = [];
+
       // 🚀 LOGIC 1: Handle DNO Ticket Purchases (Bulk or Single)
       if (purchaseType === 'dno_extra_ticket' || purchaseType === 'dno_ticket_bundle') {
         const ticketMutation = `
-          mutation AddDnoTicket($userId: Int!, $amount: Int!, $secret: String!) {
+          mutation AddDnoTicket($userId: Int!, $amount: Int!, $secret: String!, $stripeSessionId: String) {
             addDnoTicket(
               input: {
                 userId: $userId,
                 amount: $amount,
-                secret: $secret
+                secret: $secret,
+                stripeSessionId: $stripeSessionId
               }
             ) {
               success
@@ -158,25 +177,36 @@ export async function POST(req) {
           userId: wpUserId,
           amount: ticketQuantity,
           secret: wpWebhookSecret,
+          stripeSessionId: String(session.id),
         });
 
         if (wpJson.errors) {
           console.error('WordPress failed to add DNO tickets:', wpJson.errors);
+          syncErrors.push('addDnoTicket failed');
         } else {
           console.log(`Successfully added ${ticketQuantity} DNO ticket(s) to WP User ${wpUserId}`);
         }
       }
 
-      // 🚀 LOGIC 2: Handle Charity Donations (Standalone OR Bundled Add-On, Logged-In OR Guest)
+      // 🚀 LOGIC 2: Handle Charity Donations (Standalone OR Bundled Add-On, Logged-In, Custom Business Name, OR Guest)
       if (donationAmount > 0) {
         const donationMutation = `
-          mutation AddDnoDonation($userId: Int!, $amount: Float!, $isAnonymous: Boolean!, $secret: String!) {
+          mutation AddDnoDonation(
+            $userId: Int!,
+            $amount: Float!,
+            $isAnonymous: Boolean!,
+            $donorName: String,
+            $secret: String!,
+            $stripeSessionId: String
+          ) {
             addDnoDonation(
               input: {
                 userId: $userId,
                 amount: $amount,
                 isAnonymous: $isAnonymous,
-                secret: $secret
+                donorName: $donorName,
+                secret: $secret,
+                stripeSessionId: $stripeSessionId
               }
             ) {
               success
@@ -188,14 +218,17 @@ export async function POST(req) {
           userId: wpUserId,
           amount: donationAmount,
           isAnonymous: isAnonymous,
+          donorName: isAnonymous ? '' : donorName,
           secret: wpWebhookSecret,
+          stripeSessionId: String(session.id),
         });
 
         if (donJson.errors) {
           console.error('WordPress failed to add DNO donation:', donJson.errors);
+          syncErrors.push('addDnoDonation failed');
         } else {
           console.log(
-            `Successfully added $${donationAmount} DNO donation (WP User: ${wpUserId}, Anonymous: ${isAnonymous})`
+            `Successfully added $${donationAmount} DNO donation (WP User: ${wpUserId}, Name: "${donorName}", Anonymous: ${isAnonymous})`
           );
         }
       }
@@ -245,11 +278,21 @@ export async function POST(req) {
 
         if (wpJson.errors) {
           console.error('WordPress failed to upgrade user:', wpJson.errors);
+          syncErrors.push('updateUserTier failed');
         } else {
           console.log(
             `Successfully upgraded WP User ${wpUserId} to ${assignedTier} from source ${purchaseType}`
           );
         }
+      }
+
+      // If any WordPress GraphQL mutation returned an error, respond with 500 so Stripe
+      // flags the failure and retries automatically instead of silently losing the record.
+      if (syncErrors.length > 0) {
+        return NextResponse.json(
+          { error: 'WordPress sync failed', details: syncErrors },
+          { status: 500 }
+        );
       }
     }
 

@@ -18,6 +18,15 @@ import CommunityTab from '../../components/dno/tabs/CommunityTab';
 // 🚀 FIXED: Updated import path and component name
 import DNOLeaderboard from '../../components/dno/DNOLeaderboard';
 
+function isCleanDnoHost() {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().includes('draftnightout.com');
+}
+
+function getDnoDashboardPath() {
+  return isCleanDnoHost() ? '/dashboard' : '/dno/dashboard';
+}
+
 function PublicPageContent() {
   const { data: session, status } = useSession();
   const searchParams = useSearchParams();
@@ -76,7 +85,7 @@ function PublicPageContent() {
   // Fetch live pool data & securely fetch user ticket counts in the same call
   const loadDnoPool = useCallback(async () => {
     try {
-      const userIdParam = session?.user?.id ? `&user_id=${session.user.id}` : '';
+      const userIdParam = session?.user?.id ? `&user_id=${encodeURIComponent(session.user.id)}` : '';
       const res = await fetch(`/api/scl?type=dno_pool${userIdParam}&t=${Date.now()}`, { cache: 'no-store' });
       
       if (!res.ok) throw new Error("Could not reach DNO matrix");
@@ -120,7 +129,7 @@ function PublicPageContent() {
   const loadUserData = useCallback(async () => {
     if (session?.user?.id) {
       try {
-        const res = await fetch(`/api/scl?action=dno_get_user_data&user_id=${session.user.id}&t=${Date.now()}`, { cache: 'no-store' });
+        const res = await fetch(`/api/scl?action=dno_get_user_data&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`, { cache: 'no-store' });
         const json = await res.json();
         if (json.success && json.data) {
           setIsQualified(json.data.is_qualified || false);
@@ -160,8 +169,15 @@ function PublicPageContent() {
   const executeStripeCheckout = async () => {
     setIsProcessing(true);
     try {
+      const userTier = session?.user?.tier;
+      const userRoles = Array.isArray(session?.user?.roles) ? session.user.roles : [];
+      const isExistingMember =
+        userTier === 'pro' ||
+        userTier === 'pro-plus' ||
+        userRoles.some((r) => r === 'pro' || r === 'pro_plus' || r === 'pro-plus');
+
       const isFirstTicket = ticketsAvailable <= 0 && userJoinedCount === 0;
-      const purchaseType = isFirstTicket ? 'dno_bundle' : 'dno_extra_ticket';
+      const purchaseType = (isFirstTicket && !isExistingMember) ? 'dno_bundle' : 'dno_extra_ticket';
 
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
@@ -171,9 +187,7 @@ function PublicPageContent() {
           quantity: purchaseQuantity,
           donationAmount: donationAmount,
           isAnonymous: isAnonymous,
-          userId: session.user.id,
-          email: session.user.email,
-          returnUrl: `${window.location.origin}/dno/dashboard`
+          returnUrl: `${window.location.origin}${getDnoDashboardPath()}`
         })
       });
 
@@ -190,7 +204,7 @@ function PublicPageContent() {
     }
   };
 
-  // Join League Execution
+  // Server-validated League Spot Claim (enforces ticket balance & capacity before releasing invite_link)
   const executeJoin = async () => {
     if (!confirmingLeague || !session?.user?.id) return;
     setIsProcessing(true);
@@ -199,32 +213,18 @@ function PublicPageContent() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'dno_join_league',
-          league_id: confirmingLeague.id,
-          sleeper_id: confirmingLeague.sleeper_id,
-          user_id: session.user.id
+          action: 'claim-spot',
+          leagueId: confirmingLeague.id,
         })
       });
       const data = await res.json();
-      if (data.success) {
-        
-        // Add this league to our local joined list immediately
-        setJoinedLeagueIds(prev => [...prev, String(confirmingLeague.id), String(confirmingLeague.sleeper_id)]);
-
-        // BYPASS NEXT.JS API STRIPPING: Fetch the raw invite link directly from WP
-        try {
-          const wpRes = await fetch('https://admin.fsan.com/wp-admin/admin-ajax.php?action=dno_get_leagues_pool');
-          const wpJson = await wpRes.json();
-          if (wpJson.success && wpJson.data?.leagues) {
-            const directLeague = wpJson.data.leagues.find(l => String(l.id) === String(confirmingLeague.id) || String(l.id) === String(confirmingLeague.sleeper_id));
-            if (directLeague && directLeague.invite_link) {
-              setConfirmingLeague(prev => ({ ...prev, invite_link: directLeague.invite_link }));
-            }
-          }
-        } catch (wpErr) {
-          console.warn("Direct WP fetch failed:", wpErr);
+      if (data.success && data.invite_link) {
+        setJoinedLeagueIds(prev => [...prev, String(confirmingLeague.id)]);
+        if (!data.already_joined) {
+          setTicketsAvailable(prev => Math.max(0, prev - 1));
+          setUserJoinedCount(prev => prev + 1);
         }
-
+        setConfirmingLeague(prev => ({ ...prev, invite_link: data.invite_link }));
         setJoinSuccess(true);
         setIsProcessing(false);
       } else {
@@ -238,7 +238,7 @@ function PublicPageContent() {
     }
   };
 
-  // Extract invite link checking all possible key conventions
+  // Extract invite link returned by claim-spot after ticket verification
   const targetInviteLink = confirmingLeague?.invite_link 
     || confirmingLeague?.inviteLink 
     || confirmingLeague?.sleeper_invite_link 
@@ -347,7 +347,7 @@ function PublicPageContent() {
                 <div className="my-3 text-left">
                   <p className="text-[11px] text-gray-500 leading-tight">
                     By proceeding to checkout, you agree to our{' '}
-                    <a href="/dno/agreement" target="_blank" rel="noopener noreferrer" className="text-[#1b75bb] underline hover:text-white">
+                    <a href={isCleanDnoHost() ? '/agreement' : '/dno/agreement'} target="_blank" rel="noopener noreferrer" className="text-[#1b75bb] underline hover:text-white">
                       Official Contest Rules & Terms
                     </a>. First-time buyers receive a 30-day free trial of FSAN Pro+, which automatically renews at $7.99/mo thereafter. Cancel anytime in account settings.
                   </p>
@@ -450,7 +450,7 @@ function PublicPageContent() {
                           setTimeout(() => {
                             setConfirmingLeague(null);
                             setJoinSuccess(false);
-                            window.location.href = '/dno/dashboard';
+                            window.location.href = getDnoDashboardPath();
                           }, 1000);
                         }}
                         className="w-full relative group p-[2px] rounded-xl bg-gradient-to-r from-teal-400 to-[#1b75bb] shadow-[0_0_15px_rgba(27,117,187,0.2)] transition-transform hover:-translate-y-0.5 block mb-3"
@@ -475,7 +475,7 @@ function PublicPageContent() {
                      onClick={() => {
                        setConfirmingLeague(null);
                        setJoinSuccess(false);
-                       window.location.href = '/dno/dashboard';
+                       window.location.href = getDnoDashboardPath();
                      }} 
                     className="w-full px-6 py-3 bg-transparent hover:bg-gray-800 transition-colors text-gray-400 hover:text-white font-bold uppercase tracking-widest text-xs rounded-xl"
                   >

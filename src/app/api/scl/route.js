@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth/next';
 import { authOptions } from '../auth/[...nextauth]/route';
 
+export const dynamic = 'force-dynamic';
+
 const WP_AJAX_URL = 'https://admin.fsan.com/wp-admin/admin-ajax.php';
 const WP_GRAPHQL_URL = process.env.WP_GRAPHQL_URL || 'https://admin.fsan.com/graphql';
 
@@ -17,14 +19,23 @@ export async function GET(request) {
   const { searchParams } = new URL(request.url);
   const type = searchParams.get('type');
   const session = await getServerSession(authOptions);
+  const wpWebhookSecret = process.env.WP_WEBHOOK_SECRET;
 
   try {
     if (type === 'dno_pool') {
-      const wpUrl = session?.user?.id
-        ? `${WP_AJAX_URL}?action=dno_get_leagues_pool&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`
-        : `${WP_AJAX_URL}?action=dno_get_leagues_pool&t=${Date.now()}`;
+      const wpParams = new URLSearchParams({
+        action: 'dno_get_leagues_pool',
+        t: String(Date.now()),
+      });
 
-      const res = await fetch(wpUrl, { cache: 'no-store' });
+      if (session?.user?.id) {
+        wpParams.set('user_id', String(session.user.id));
+        if (wpWebhookSecret) {
+          wpParams.set('secret', wpWebhookSecret);
+        }
+      }
+
+      const res = await fetch(`${WP_AJAX_URL}?${wpParams.toString()}`, { cache: 'no-store' });
       const wpData = await res.json();
 
       if (!wpData.success || !wpData.data) {
@@ -33,9 +44,11 @@ export async function GET(request) {
           user_joined_count: 0,
           allotted_entries: 0,
           joined_leagues: [],
+          joined_leagues_details: [],
         });
       }
 
+      // Only expose public metadata (never invite_link) for available lobby divisions
       const sanitizedLeagues = wpData.data.leagues.map((l) => ({
         id: l.id,
         name: l.name,
@@ -66,15 +79,21 @@ export async function GET(request) {
         })
       );
 
-      const userJoinedCount = wpData.data.user_joined_count || 0;
-      const allottedEntries = wpData.data.allotted_entries || 0;
-      const joinedLeagues = wpData.data.joined_leagues || [];
+      const userJoinedCount = Number(wpData.data.user_joined_count ?? 0);
+      const allottedEntries = Number(wpData.data.allotted_entries ?? 0);
+      const joinedLeagues = Array.isArray(wpData.data.joined_leagues)
+        ? wpData.data.joined_leagues.map(String)
+        : [];
+      const joinedLeaguesDetails = Array.isArray(wpData.data.joined_leagues_details)
+        ? wpData.data.joined_leagues_details
+        : [];
 
       return NextResponse.json({
         leagues: liveLeagues,
         user_joined_count: userJoinedCount,
         allotted_entries: allottedEntries,
         joined_leagues: joinedLeagues,
+        joined_leagues_details: joinedLeaguesDetails,
       });
     }
 
@@ -164,9 +183,9 @@ export async function POST(request) {
       return NextResponse.json({ success: false, message: 'Authentication required' }, { status: 401 });
     }
 
-    // 🚀 Handle JSON payloads cleanly (DNO Sleeper sync, spot claims, profile deactivation, etc.)
+    // 🚀 Handle JSON payloads cleanly (spot claims, DNO Sleeper sync, profile deactivation, etc.)
     if (jsonBody !== null) {
-      // Reserve/Claim Spot logic
+      // Reserve/Claim Spot logic (enforces ticket balance, roster capacity, and releases invite_link)
       if (jsonBody.action === 'claim-spot' || url.searchParams.get('action') === 'claim-spot') {
         if (!wpWebhookSecret) {
           console.error('Missing WP_WEBHOOK_SECRET environment variable for claim-spot.');
@@ -176,18 +195,46 @@ export async function POST(request) {
           );
         }
 
-        const leagueId = jsonBody.leagueId;
+        const leagueId = String(jsonBody.leagueId || jsonBody.league_id || '').trim();
+        if (!leagueId) {
+          return NextResponse.json({ success: false, message: 'League ID is required.' }, { status: 400 });
+        }
 
-        const wpUrl = `${WP_AJAX_URL}?action=dno_get_leagues_pool&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`;
-        const wpRes = await fetch(wpUrl, { cache: 'no-store' });
+        const wpParams = new URLSearchParams({
+          action: 'dno_get_leagues_pool',
+          user_id: String(session.user.id),
+          secret: wpWebhookSecret,
+          t: String(Date.now()),
+        });
+
+        const wpRes = await fetch(`${WP_AJAX_URL}?${wpParams.toString()}`, { cache: 'no-store' });
         const wpData = await wpRes.json();
 
         if (!wpData.success || !wpData.data) {
           return NextResponse.json({ success: false, message: 'DNO configurations unavailable.' }, { status: 500 });
         }
 
-        const userJoinedCount = wpData.data.user_joined_count || 0;
-        const allottedEntries = wpData.data.allotted_entries || 1;
+        const userJoinedCount = Number(wpData.data.user_joined_count ?? 0);
+        const allottedEntries = Number(wpData.data.allotted_entries ?? 0);
+        const alreadyJoinedIds = Array.isArray(wpData.data.joined_leagues)
+          ? wpData.data.joined_leagues.map(String)
+          : [];
+        const joinedDetails = Array.isArray(wpData.data.joined_leagues_details)
+          ? wpData.data.joined_leagues_details
+          : [];
+
+        // If the user already reserved a spot in this division, return their invite link
+        // without charging another ticket.
+        if (alreadyJoinedIds.includes(leagueId)) {
+          const existingLeague = joinedDetails.find((l) => String(l.id) === leagueId);
+          if (existingLeague?.invite_link) {
+            return NextResponse.json({
+              success: true,
+              invite_link: existingLeague.invite_link,
+              already_joined: true,
+            });
+          }
+        }
 
         if (userJoinedCount >= allottedEntries) {
           return NextResponse.json(
@@ -199,15 +246,18 @@ export async function POST(request) {
           );
         }
 
-        const targetedLeague = wpData.data.leagues.find((l) => l.id === leagueId);
-        if (!targetedLeague || !targetedLeague.invite_link) {
+        // Verify the league exists in the active pool and has a valid invite link
+        const targetedLeague = (wpData.data.leagues || []).find((l) => String(l.id) === leagueId);
+        if (!targetedLeague) {
           return NextResponse.json(
-            { success: false, message: 'Targeted draft room invite link missing or invalid.' },
+            { success: false, message: 'This division is not currently open for registration.' },
             { status: 404 }
           );
         }
 
-        let currentSleeperCount = targetedLeague.filled_spots;
+        // Check live Sleeper capacity before deducting a ticket
+        let currentSleeperCount = Number(targetedLeague.filled_spots || 0);
+        const totalSpots = Number(targetedLeague.total_spots || 12);
         try {
           const slpRes = await fetch(
             `https://api.sleeper.app/v1/league/${encodeURIComponent(leagueId)}/rosters?t=${Date.now()}`,
@@ -221,14 +271,15 @@ export async function POST(request) {
           console.warn('Failed pre-join capacity check on Sleeper');
         }
 
-        if (currentSleeperCount >= targetedLeague.total_spots) {
+        if (currentSleeperCount >= totalSpots) {
           return NextResponse.json({ success: false, message: 'This draft room is full!' }, { status: 400 });
         }
 
+        // Deduct 1 ticket and log the league in WordPress
         const ledgerFormData = new FormData();
         ledgerFormData.append('action', 'dno_log_user_entry');
         ledgerFormData.append('user_id', String(session.user.id));
-        ledgerFormData.append('league_id', String(leagueId));
+        ledgerFormData.append('league_id', leagueId);
         ledgerFormData.append('secret', wpWebhookSecret);
 
         try {
@@ -252,10 +303,46 @@ export async function POST(request) {
           );
         }
 
-        return NextResponse.json({ success: true, invite_link: targetedLeague.invite_link });
+        // Re-fetch the user's joined_leagues_details now that leagueId is recorded on their account
+        // so we can return the private invite_link securely to this verified ticket holder.
+        const confirmParams = new URLSearchParams({
+          action: 'dno_get_leagues_pool',
+          user_id: String(session.user.id),
+          secret: wpWebhookSecret,
+          t: String(Date.now()),
+        });
+        const confirmRes = await fetch(`${WP_AJAX_URL}?${confirmParams.toString()}`, { cache: 'no-store' });
+        const confirmData = await confirmRes.json();
+        const confirmedLeague = (confirmData?.data?.joined_leagues_details || []).find(
+          (l) => String(l.id) === leagueId
+        );
+
+        if (!confirmedLeague?.invite_link) {
+          return NextResponse.json(
+            {
+              success: false,
+              message: 'Spot reserved, but invite link could not be retrieved. Please check your Dashboard.',
+            },
+            { status: 500 }
+          );
+        }
+
+        return NextResponse.json({
+          success: true,
+          invite_link: confirmedLeague.invite_link,
+        });
       }
 
-      // Convert JSON body into URLSearchParams to forward to WordPress admin-ajax.php
+      // Block direct bypass calls to dno_log_user_entry / dno_join_league so ticket balance
+      // can never be skipped via raw JSON actions
+      if (jsonBody.action === 'dno_log_user_entry' || jsonBody.action === 'dno_join_league') {
+        return NextResponse.json(
+          { success: false, message: 'Use claim-spot to reserve a division entry.' },
+          { status: 400 }
+        );
+      }
+
+      // Convert other JSON actions (e.g., dno_update_sleeper, dno_deactivate_profile) into URLSearchParams
       const params = new URLSearchParams();
       Object.keys(jsonBody).forEach((key) => {
         if (key !== 'user_id' && key !== 'secret') {
@@ -265,14 +352,6 @@ export async function POST(request) {
 
       // Enforce authenticated user ID so a user cannot overwrite another user's profile
       params.set('user_id', String(session.user.id));
-
-      // Attach server secret if forwarding a ticket ledger action
-      if (
-        (jsonBody.action === 'dno_log_user_entry' || jsonBody.action === 'dno_join_league') &&
-        wpWebhookSecret
-      ) {
-        params.set('secret', wpWebhookSecret);
-      }
 
       const wpRes = await fetch(WP_AJAX_URL, {
         method: 'POST',
@@ -286,22 +365,22 @@ export async function POST(request) {
 
     // Handle standard FormData submissions
     const incomingFormData = await request.formData();
-    const outgoingFormData = new FormData();
+    const formAction = incomingFormData.get('action');
 
+    if (formAction === 'dno_log_user_entry' || formAction === 'dno_join_league') {
+      return NextResponse.json(
+        { success: false, message: 'Use claim-spot to reserve a division entry.' },
+        { status: 400 }
+      );
+    }
+
+    const outgoingFormData = new FormData();
     for (const [key, value] of incomingFormData.entries()) {
       if (key !== 'user_id' && key !== 'secret') {
         outgoingFormData.append(key, value);
       }
     }
     outgoingFormData.set('user_id', String(session.user.id));
-
-    const formAction = incomingFormData.get('action');
-    if (
-      (formAction === 'dno_log_user_entry' || formAction === 'dno_join_league') &&
-      wpWebhookSecret
-    ) {
-      outgoingFormData.set('secret', wpWebhookSecret);
-    }
 
     const authHeader = request.headers.get('authorization');
     const headers = {};

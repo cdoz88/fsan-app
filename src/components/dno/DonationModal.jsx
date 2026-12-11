@@ -1,14 +1,24 @@
 "use client";
 import React, { useState } from 'react';
-import { X, HeartHandshake, Loader2, AlertCircle } from 'lucide-react';
+import { X, HeartHandshake, Loader2, Building2 } from 'lucide-react';
 import { useSession } from 'next-auth/react';
 
+function getCharityReturnUrl() {
+  if (typeof window === 'undefined') return 'https://draftnightout.com/?tab=charity';
+  const isDnoDomain = window.location.hostname.toLowerCase().includes('draftnightout.com');
+  const path = isDnoDomain ? '/?tab=charity' : '/dno?tab=charity';
+  return `${window.location.origin}${path}`;
+}
+
 export default function DonationModal({ onClose }) {
-  const { data: session, status } = useSession();
+  const { status } = useSession();
   const [donationAmount, setDonationAmount] = useState(10);
   const [customAmount, setCustomAmount] = useState('');
+  const [donorName, setDonorName] = useState('');
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+
+  const isAuthenticated = status === 'authenticated';
 
   const executeDonationCheckout = async () => {
     const finalAmount = customAmount ? parseFloat(customAmount) : donationAmount;
@@ -17,18 +27,21 @@ export default function DonationModal({ onClose }) {
       return;
     }
 
+    const trimmedName = donorName.trim();
+    // If a logged-out guest leaves Display Name blank, automatically mark as anonymous
+    const effectiveIsAnonymous = isAnonymous || (!isAuthenticated && trimmedName === '');
+
     setIsProcessing(true);
     try {
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          type: 'dno_donation_only', // Custom type for backend processing
+          type: 'dno_donation_only',
           donationAmount: finalAmount,
-          isAnonymous: isAnonymous,
-          userId: session?.user?.id || null,
-          email: session?.user?.email || null,
-          returnUrl: `${window.location.origin}/dno/dashboard?tab=charity`
+          donorName: effectiveIsAnonymous ? '' : trimmedName,
+          isAnonymous: effectiveIsAnonymous,
+          returnUrl: getCharityReturnUrl()
         })
       });
 
@@ -64,15 +77,6 @@ export default function DonationModal({ onClose }) {
         <p className="text-sm text-gray-400 mb-6 leading-relaxed">
           100% of this donation goes directly to supporting Veterans and their families. 
         </p>
-        
-        {status !== 'authenticated' && (
-          <div className="bg-amber-900/20 border border-amber-500/30 rounded-xl p-3 mb-6 text-left flex items-start gap-2">
-            <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-amber-100/70">
-              You are not logged in. You can still donate, but your contribution will automatically be marked as Anonymous on the Wall of Fame.
-            </p>
-          </div>
-        )}
 
         <div className="flex flex-col gap-4">
           {/* Preset Buttons */}
@@ -80,6 +84,7 @@ export default function DonationModal({ onClose }) {
             {[5, 10, 25, 50, 100].map(amt => (
               <button 
                 key={amt} 
+                type="button"
                 onClick={() => { setDonationAmount(amt); setCustomAmount(''); }}
                 disabled={isProcessing}
                 className={`py-3 rounded-xl text-sm font-black transition-colors border ${donationAmount === amt && !customAmount ? 'bg-gradient-to-r from-emerald-500 to-teal-400 border-transparent text-white shadow-lg' : 'bg-[#111] border-gray-700 text-gray-400 hover:text-white hover:border-gray-500'}`}
@@ -104,24 +109,52 @@ export default function DonationModal({ onClose }) {
             </div>
           </div>
 
-          {status === 'authenticated' && (
-            <label className="flex items-start gap-3 cursor-pointer mt-2 group bg-[#111] p-3 rounded-xl border border-gray-800">
-              <input 
-                type="checkbox" 
-                checked={isAnonymous} 
-                onChange={(e) => setIsAnonymous(e.target.checked)} 
-                className="mt-0.5 rounded border-gray-700 bg-[#181818] text-emerald-500 focus:ring-emerald-500 focus:ring-offset-gray-900"
+          {/* Custom / Business Display Name Input (hidden if Anonymous is checked) */}
+          {!isAnonymous && (
+            <div className="text-left mt-1">
+              <label className="flex items-center justify-between text-[10px] font-black uppercase tracking-widest text-gray-400 mb-1.5 px-1">
+                <span className="flex items-center gap-1.5">
+                  <Building2 size={12} className="text-emerald-400" /> Wall of Fame Display Name
+                </span>
+                <span className="text-gray-600 font-bold">
+                  {isAuthenticated ? 'Optional' : 'Blank = Anonymous'}
+                </span>
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                value={donorName}
+                onChange={(e) => setDonorName(e.target.value)}
+                disabled={isProcessing}
+                placeholder={
+                  isAuthenticated
+                    ? 'Business/custom name (leave blank for your username)'
+                    : 'Your name, username, or business name...'
+                }
+                className="w-full bg-[#111] border border-gray-800 focus:border-emerald-500 rounded-xl px-3.5 py-2.5 text-xs font-bold text-white placeholder:text-gray-600 focus:outline-none transition-colors shadow-inner"
               />
-              <span className="text-xs font-medium text-gray-400 group-hover:text-gray-200 transition-colors text-left leading-tight">
-                Keep my donation anonymous (Do not list my username on the public Wall of Fame).
-              </span>
-            </label>
+            </div>
           )}
 
+          {/* Anonymous Toggle (Available to both Logged-In and Guest Donors) */}
+          <label className="flex items-start gap-3 cursor-pointer mt-1 group bg-[#111] p-3 rounded-xl border border-gray-800">
+            <input 
+              type="checkbox" 
+              checked={isAnonymous} 
+              onChange={(e) => setIsAnonymous(e.target.checked)} 
+              disabled={isProcessing}
+              className="mt-0.5 rounded border-gray-700 bg-[#181818] text-emerald-500 focus:ring-emerald-500 focus:ring-offset-gray-900"
+            />
+            <span className="text-xs font-medium text-gray-400 group-hover:text-gray-200 transition-colors text-left leading-tight">
+              Keep my donation anonymous (Do not list a name or business on the public Wall of Fame).
+            </span>
+          </label>
+
           <button 
+            type="button"
             onClick={executeDonationCheckout}
             disabled={isProcessing}
-            className="w-full mt-4 relative group p-[2px] rounded-xl bg-gradient-to-r from-emerald-400 to-teal-600 shadow-[0_0_15px_rgba(52,211,153,0.2)] transition-transform hover:-translate-y-0.5 disabled:opacity-50 disabled:hover:translate-y-0"
+            className="w-full mt-2 relative group p-[2px] rounded-xl bg-gradient-to-r from-emerald-400 to-teal-600 shadow-[0_0_15px_rgba(52,211,153,0.2)] transition-transform hover:-translate-y-0.5 disabled:opacity-50 disabled:hover:translate-y-0"
           >
             <div className="bg-[#151515] group-hover:bg-transparent transition-colors rounded-[10px] px-4 py-3.5 flex items-center justify-center w-full text-white font-black uppercase tracking-widest text-xs">
               {isProcessing ? <Loader2 className="w-4 h-4 animate-spin" /> : `Donate $${customAmount || donationAmount}`}

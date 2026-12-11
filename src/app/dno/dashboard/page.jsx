@@ -212,25 +212,24 @@ function DashboardContent() {
       let validDnoLeagueIds = new Set();
       let wpJoinedIds = new Set();
       let poolMap = {};
-
-      let directWpLeagues = [];
-      try {
-          const wpRes = await fetch('https://admin.fsan.com/wp-admin/admin-ajax.php?action=dno_get_leagues_pool');
-          const wpJson = await wpRes.json();
-          if (wpJson.success && wpJson.data?.leagues) {
-              directWpLeagues = wpJson.data.leagues;
-          }
-      } catch (wpErr) {
-          console.warn("Direct WP fetch failed:", wpErr);
-      }
       
       if (pRes.ok) {
         const pData = await pRes.json();
-        const allLeagues = directWpLeagues.length > 0 ? directWpLeagues : (pData.leagues || []);
-        
-        allLeagues.forEach(l => {
+        const publicLeagues = pData.leagues || [];
+        const joinedDetails = pData.joined_leagues_details || [];
+
+        publicLeagues.forEach(l => {
           validDnoLeagueIds.add(String(l.id));
           poolMap[String(l.id)] = l;
+        });
+
+        // Merge authenticated user's joined_leagues_details (which includes their private invite_link)
+        joinedDetails.forEach(l => {
+          validDnoLeagueIds.add(String(l.id));
+          poolMap[String(l.id)] = {
+            ...(poolMap[String(l.id)] || {}),
+            ...l,
+          };
         });
         
         if (pData.joined_leagues && Array.isArray(pData.joined_leagues)) {

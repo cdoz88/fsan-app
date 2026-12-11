@@ -17,6 +17,19 @@ const ALLOWED_ORIGINS = [
 ];
 
 /**
+ * Sanitizes custom donor/business display names before storing in Stripe metadata.
+ * Strips HTML tags and control characters and caps length at 60 characters.
+ */
+function sanitizeDonorName(rawName) {
+  if (typeof rawName !== 'string') return '';
+  return rawName
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .trim()
+    .slice(0, 60);
+}
+
+/**
  * Resolves the correct base domain (FSAN vs. DNO) from the incoming request
  * while blocking accidental redirects to *.vercel.app preview domains.
  */
@@ -81,6 +94,7 @@ export async function POST(req) {
       returnUrl,
       quantity = 1,
       donationAmount = 0,
+      donorName = '',
       isAnonymous = false,
     } = body;
 
@@ -102,6 +116,9 @@ export async function POST(req) {
         { status: 400 }
       );
     }
+
+    // Sanitize optional custom / business display name
+    const cleanDonorName = sanitizeDonorName(donorName);
 
     // --- 🚀 BULLETPROOF STRIPE SUBSCRIPTION CHECK ---
     // If the frontend asks for a bundle, verify they don't already have an active subscription.
@@ -220,19 +237,21 @@ export async function POST(req) {
       type === 'dno_bundle' || type === 'dno_extra_ticket' || type === 'dno_donation_only';
     const baseUrl = resolveBaseUrl(req, isDno);
 
-    const defaultSuccessFallback = isDno
-      ? 'https://draftnightout.com/dno/dashboard'
-      : `${baseUrl}/account`;
-    const defaultCancelFallback = isDno
-      ? 'https://draftnightout.com/dno/dashboard'
-      : `${baseUrl}/subscribe`;
+    const defaultDnoFallback =
+      type === 'dno_donation_only'
+        ? 'https://draftnightout.com/?tab=charity'
+        : 'https://draftnightout.com/dashboard';
+
+    const defaultSuccessFallback = isDno ? defaultDnoFallback : `${baseUrl}/account`;
+    const defaultCancelFallback = isDno ? defaultDnoFallback : `${baseUrl}/subscribe`;
 
     const successUrl = buildCheckoutRedirectUrl(returnUrl, defaultSuccessFallback, 'success');
     const cancelUrl = buildCheckoutRedirectUrl(returnUrl, defaultCancelFallback, 'canceled');
 
-    // Guest donors have no WP User ID ('0') and are always marked anonymous
+    // Guest donors have no WP User ID ('0'); if they left Display Name blank, mark anonymous
     const wpUserId = isAuthenticated ? String(session.user.id) : '0';
-    const effectiveIsAnonymous = isAuthenticated ? Boolean(isAnonymous) : true;
+    const effectiveIsAnonymous = Boolean(isAnonymous) || (!isAuthenticated && cleanDonorName === '');
+    const effectiveDonorName = effectiveIsAnonymous ? '' : cleanDonorName;
 
     // Build the Stripe Session Configuration
     const sessionConfig = {
@@ -247,6 +266,7 @@ export async function POST(req) {
         purchaseType: purchaseType,
         ticketQuantity: String(metadataTicketQty),
         donationAmount: String(parsedDonation),
+        donorName: effectiveDonorName,
         isAnonymous: String(effectiveIsAnonymous),
       },
     };

@@ -8,9 +8,9 @@ export default function CharityTab() {
   const [isLoading, setIsLoading] = useState(true);
   const [showDonationModal, setShowDonationModal] = useState(false);
 
-  // Fetch the live charity calculation from the WordPress API
+  // Fetch the live charity calculation from the WordPress API (cache-busted so new donations show immediately)
   useEffect(() => {
-    fetch('/api/scl?action=dno_get_charity_total', { cache: 'no-store' })
+    fetch(`/api/scl?action=dno_get_charity_total&t=${Date.now()}`, { cache: 'no-store' })
       .then(res => res.json())
       .then(json => {
         if (json.success && json.data) {
@@ -143,8 +143,8 @@ export default function CharityTab() {
          </div>
       </div>
 
-      {/* WALL OF FAME (Only renders if there are public donors) */}
-      {!isLoading && wallOfFame.length > 0 && (
+      {/* WALL OF FAME */}
+      {!isLoading && (
         <div className="bg-gradient-to-b from-[#151515] to-[#111] border border-gray-800 rounded-3xl p-6 md:p-10 shadow-2xl mb-8 relative overflow-hidden">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-8">
             <div>
@@ -152,7 +152,7 @@ export default function CharityTab() {
                 <Trophy className="text-[#f5a623] w-6 h-6" />
                 <h3 className="text-2xl font-black italic text-white uppercase tracking-tighter">Wall of Fame</h3>
               </div>
-              <p className="text-sm text-gray-400">A huge thank you to the managers who went above and beyond with an extra donation to Mission 22!</p>
+              <p className="text-sm text-gray-400">A huge thank you to the managers and sponsors who went above and beyond with an extra donation to Mission 22!</p>
             </div>
             
             <button 
@@ -163,19 +163,25 @@ export default function CharityTab() {
             </button>
           </div>
           
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {wallOfFame.map((donor, index) => (
-              <div key={index} className="bg-[#1a1a1a] border border-gray-800 rounded-xl p-4 flex items-center justify-between shadow-inner hover:border-gray-700 transition-colors">
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="text-[#f5a623] font-black text-lg w-6">#{index + 1}</span>
-                  <span className="text-white font-bold text-sm truncate">{donor.username}</span>
+          {wallOfFame.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {wallOfFame.map((donor, index) => (
+                <div key={index} className="bg-[#1a1a1a] border border-gray-800 rounded-xl p-4 flex items-center justify-between shadow-inner hover:border-gray-700 transition-colors">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="text-[#f5a623] font-black text-lg w-6">#{index + 1}</span>
+                    <span className="text-white font-bold text-sm truncate">{donor.username}</span>
+                  </div>
+                  <span className="text-emerald-400 font-black text-sm bg-emerald-900/20 px-3 py-1 rounded-lg border border-emerald-900/50 shrink-0">
+                    +${Number(donor.amount).toFixed(2)}
+                  </span>
                 </div>
-                <span className="text-emerald-400 font-black text-sm bg-emerald-900/20 px-3 py-1 rounded-lg border border-emerald-900/50 shrink-0">
-                  +${donor.amount.toFixed(2)}
-                </span>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-xs font-bold uppercase tracking-widest text-gray-500 text-center py-6 border border-dashed border-gray-800 rounded-2xl">
+              Be the first donor on the Mission 22 Wall of Fame!
+            </p>
+          )}
           {showDonationModal && <DonationModal onClose={() => setShowDonationModal(false)} />}
         </div>
       )}
