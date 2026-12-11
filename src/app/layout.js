@@ -4,6 +4,13 @@ import AuthProvider from "../components/AuthProvider";
 import { LeagueProvider } from "../context/LeagueContext";
 import Script from "next/script";
 
+// Default GA4 Measurement IDs (can be overridden via Vercel Environment Variables)
+const FSAN_GA_ID = process.env.NEXT_PUBLIC_GA_ID_FSAN || "G-JGTB7799SM";
+const DNO_GA_ID = process.env.NEXT_PUBLIC_GA_ID_DNO || "G-LPDFPKKJXZ";
+
+// Strict format validation to prevent inline script injection
+const VALID_GA_ID_PATTERN = /^G-[A-Z0-9]+$/;
+
 export const metadata = {
   title: "FSAN",
   description: "Win your league with real-time advice.",
@@ -21,10 +28,26 @@ export default async function RootLayout({ children }) {
     host === "board.draftnightout.com" ||
     host === "www.board.draftnightout.com";
 
-  // Scope ClickRank SEO script to the main FSAN domain
+  // Scope DNO Analytics to draftnightout.com and board.draftnightout.com
+  const isDnoDomain =
+    host === "draftnightout.com" ||
+    host === "www.draftnightout.com" ||
+    isDraftBoardSubdomain;
+
+  // Scope ClickRank SEO & FSAN Analytics to the main FSAN domain (includes fsan.com/dno-welcome)
   const isMainFsanDomain =
     host === "fsan.com" ||
     host === "www.fsan.com";
+
+  // Select the active GA4 Measurement ID based on domain (skips localhost & *.vercel.app previews)
+  const candidateGaId = isDnoDomain
+    ? DNO_GA_ID
+    : isMainFsanDomain
+      ? FSAN_GA_ID
+      : null;
+
+  const activeGaId =
+    candidateGaId && VALID_GA_ID_PATTERN.test(candidateGaId) ? candidateGaId : null;
 
   return (
     <html lang="en" suppressHydrationWarning>
@@ -72,22 +95,33 @@ export default async function RootLayout({ children }) {
           </LeagueProvider>
         </AuthProvider>
 
-        {/* Google Analytics Tracking */}
-        <Script
-          src="https://www.googletagmanager.com/gtag/js?id=G-JGTB7799SM"
-          strategy="afterInteractive"
-        />
-        <Script id="google-analytics" strategy="afterInteractive">
-          {`
-            window.dataLayer = window.dataLayer || [];
-            function gtag(){window.dataLayer.push(arguments);}
-            gtag('js', new Date());
+        {/* Domain-Scoped Google Analytics Tracking (FSAN vs. Draft Night Out) */}
+        {activeGaId && (
+          <>
+            <Script
+              src={`https://www.googletagmanager.com/gtag/js?id=${activeGaId}`}
+              strategy="afterInteractive"
+            />
+            <Script id="google-analytics" strategy="afterInteractive">
+              {`
+                window.dataLayer = window.dataLayer || [];
+                function gtag(){window.dataLayer.push(arguments);}
+                gtag('js', new Date());
 
-            gtag('config', 'G-JGTB7799SM', {
-              page_path: window.location.pathname,
-            });
-          `}
-        </Script>
+                // Redact sensitive password-reset tokens (?key=...&login=...) from GA4 URLs
+                var isSensitiveAuthRoute = window.location.pathname.indexOf('reset-password') !== -1;
+                var safePageLocation = isSensitiveAuthRoute
+                  ? (window.location.origin + window.location.pathname)
+                  : window.location.href;
+
+                gtag('config', '${activeGaId}', {
+                  page_location: safePageLocation,
+                  page_path: window.location.pathname,
+                });
+              `}
+            </Script>
+          </>
+        )}
       </body>
     </html>
   );
