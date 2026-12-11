@@ -1,6 +1,20 @@
-import React, { useState } from 'react';
+"use client";
+import React, { useState, useEffect, useRef } from 'react';
 import { signOut } from 'next-auth/react';
 import { UserCog, ShieldCheck, CreditCard, ExternalLink, Loader2, Key, FileText, LogOut, CheckCircle2, UserMinus, AlertTriangle } from 'lucide-react';
+
+/**
+ * Resolves clean paths on draftnightout.com ('/' and '/agreement')
+ * while preserving '/dno' and '/dno/agreement' on localhost during development.
+ */
+function isCleanDnoHost() {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().includes('draftnightout.com');
+}
+
+function getAgreementHref() {
+  return isCleanDnoHost() ? '/agreement' : '/dno/agreement';
+}
 
 export default function AccountTab({
   session,
@@ -12,6 +26,30 @@ export default function AccountTab({
   const [resetStatus, setResetStatus] = useState('idle');
   const [showDeactivateConfirm, setShowDeactivateConfirm] = useState(false);
   const [isDeactivating, setIsDeactivating] = useState(false);
+  const resetTimerRef = useRef(null);
+
+  // Clean up any active timeout if the user switches tabs before 5 seconds
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current) {
+        clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Origin-aware sign out so NextAuth keeps DNO users on draftnightout.com
+  // instead of falling back to NEXTAUTH_URL (fsan.com)
+  const handleSignOut = () => {
+    if (typeof window !== 'undefined') {
+      const targetUrl = isCleanDnoHost()
+        ? `${window.location.origin}/`
+        : `${window.location.origin}/dno`;
+      signOut({ callbackUrl: targetUrl });
+      return;
+    }
+
+    signOut({ callbackUrl: '/dno' });
+  };
 
   // Trigger WordPress GraphQL to send the secure reset email
   const handlePasswordReset = async () => {
@@ -48,23 +86,26 @@ export default function AccountTab({
     }
     
     // Reset the button state back to normal after 5 seconds
-    setTimeout(() => {
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = setTimeout(() => {
       setResetStatus('idle');
     }, 5000);
   };
 
-  // Trigger WordPress REST API to scrub DNO data and deactivate the profile
+  // Trigger WordPress AJAX via our Next.js /api/scl proxy to scrub DNO data and deactivate the profile
   const executeProfileDeactivation = async () => {
     if (!session?.user?.id) return;
     setIsDeactivating(true);
     
     try {
+      // Server proxy (/api/scl) strictly enforces session.user.id from the server cookie
       const res = await fetch('/api/scl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          action: 'dno_deactivate_profile',
-          user_id: session.user.id
+          action: 'dno_deactivate_profile'
         })
       });
 
@@ -73,8 +114,8 @@ export default function AccountTab({
       if (data.success) {
         // Clear local Sleeper cache
         localStorage.removeItem(`dno_dedicated_sleeper_${session.user.id}`);
-        // Sign out to clear the session and return to the lobby
-        signOut({ callbackUrl: '/dno' });
+        // Sign out using full origin URL to return cleanly to the DNO lobby
+        handleSignOut();
       } else {
         throw new Error(data.message || "Deactivation failed.");
       }
@@ -174,7 +215,7 @@ export default function AccountTab({
 
             {/* Legal Terms Link */}
             <a 
-              href="/rules"
+              href={getAgreementHref()}
               target="_blank"
               rel="noopener noreferrer"
               className="w-full bg-[#151515] hover:bg-[#1a1a1a] border border-gray-800 hover:border-gray-600 transition-colors rounded-2xl p-4 flex items-center justify-between group"
@@ -195,7 +236,7 @@ export default function AccountTab({
           {/* Danger Zone: Sign Out & Deactivate Profile */}
           <div className="mt-8 pt-6 border-t border-gray-800 flex flex-col sm:flex-row items-center gap-4">
             <button 
-              onClick={() => signOut({ callbackUrl: '/' })}
+              onClick={handleSignOut}
               className="flex items-center justify-center gap-2 w-full sm:w-auto px-8 py-3.5 bg-gray-800 hover:bg-gray-700 transition-colors text-white font-black uppercase tracking-widest text-xs rounded-xl"
             >
               <LogOut size={16} /> Sign Out

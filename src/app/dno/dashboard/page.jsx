@@ -15,6 +15,29 @@ import PurchaseModal from '../../../components/dno/dashboard/PurchaseModal';
 import StatsModal from '../../../components/dno/dashboard/StatsModal';
 import DashboardHero from '../../../components/dno/dashboard/DashboardHero';
 
+/**
+ * Resolves clean paths on draftnightout.com ('/' and '/dashboard')
+ * while preserving '/dno' and '/dno/dashboard' on localhost during development.
+ */
+function isCleanDnoHost() {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().includes('draftnightout.com');
+}
+
+function getDnoLobbyPath() {
+  return isCleanDnoHost() ? '/' : '/dno';
+}
+
+function getDnoDashboardUrl(tab) {
+  if (typeof window === 'undefined') return '/dno/dashboard';
+  const basePath = isCleanDnoHost() ? '/dashboard' : '/dno/dashboard';
+  const url = new URL(basePath, window.location.origin);
+  if (tab) {
+    url.searchParams.set('tab', tab);
+  }
+  return url.toString();
+}
+
 function DashboardContent() {
   const { data: session, status } = useSession();
   const searchParams = useSearchParams();
@@ -58,15 +81,20 @@ function DashboardContent() {
 
   const getDnoStorageKey = (userId) => `dno_dedicated_sleeper_${userId}`;
 
+  // Clean up ?checkout=success/canceled from the URL bar without breaking clean domain routing
   useEffect(() => {
     const checkoutStatus = searchParams.get('checkout');
-    if (checkoutStatus) {
+    if (checkoutStatus && typeof window !== 'undefined') {
       const tabParam = searchParams.get('tab') || activeTab;
       const leagueIdParam = searchParams.get('leagueId');
-      
-      let cleanUrl = `/dno/dashboard?tab=${tabParam}`;
-      if (leagueIdParam) cleanUrl += `&leagueId=${leagueIdParam}`;
-      
+
+      const nextParams = new URLSearchParams();
+      nextParams.set('tab', tabParam);
+      if (leagueIdParam) {
+        nextParams.set('leagueId', leagueIdParam);
+      }
+
+      const cleanUrl = `${window.location.pathname}?${nextParams.toString()}`;
       window.history.replaceState(null, '', cleanUrl);
     }
   }, [searchParams, activeTab]);
@@ -127,12 +155,12 @@ function DashboardContent() {
 
   const handleTabClick = (tabId) => {
     setActiveTab(tabId);
-    router.push(`?tab=${tabId}`, { scroll: false });
+    router.push(`?tab=${encodeURIComponent(tabId)}`, { scroll: false });
   };
 
   const hydrateSleeperUser = async (identifier) => {
     try {
-      const slpRes = await fetch(`https://api.sleeper.app/v1/user/${identifier}`);
+      const slpRes = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(identifier)}`);
       if (slpRes.ok) {
         const slpData = await slpRes.json();
         const userObj = {
@@ -165,7 +193,7 @@ function DashboardContent() {
     try {
       let userId = targetUser?.sleeper_id || targetUser?.user_id;
       if (!userId) {
-        const uRes = await fetch(`https://api.sleeper.app/v1/user/${sleeperIdentifier}`);
+        const uRes = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperIdentifier)}`);
         if (uRes.ok) {
           const uData = await uRes.json();
           userId = uData.user_id;
@@ -178,7 +206,7 @@ function DashboardContent() {
         return;
       }
 
-      const userIdParam = session?.user?.id ? `&user_id=${session.user.id}` : '';
+      const userIdParam = session?.user?.id ? `&user_id=${encodeURIComponent(session.user.id)}` : '';
       const pRes = await fetch(`/api/scl?type=dno_pool${userIdParam}&t=${Date.now()}`, { cache: 'no-store' });
       
       let validDnoLeagueIds = new Set();
@@ -210,7 +238,7 @@ function DashboardContent() {
         }
       }
 
-      const slpLeaguesRes = await fetch(`https://api.sleeper.app/v1/user/${userId}/leagues/nfl/2026?t=${Date.now()}`, { cache: 'no-store' });
+      const slpLeaguesRes = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(userId)}/leagues/nfl/2026?t=${Date.now()}`, { cache: 'no-store' });
       let slpLeagues = [];
       if (slpLeaguesRes.ok) {
          slpLeagues = await slpLeaguesRes.json();
@@ -240,7 +268,7 @@ function DashboardContent() {
       wpJoinedIds.forEach(id => {
          if (!mergedLeaguesMap.has(id) && poolMap[id]) {
             cacheCheckPromises.push(
-               fetch(`https://api.sleeper.app/v1/league/${id}/users`)
+               fetch(`https://api.sleeper.app/v1/league/${encodeURIComponent(id)}/users`)
                .then(res => res.json())
                .then(users => {
                   if (Array.isArray(users)) {
@@ -297,7 +325,7 @@ function DashboardContent() {
       let dnoSleeperId = null;
 
       try {
-        const uRes = await fetch(`/api/scl?action=dno_get_user_data&user_id=${session.user.id}&t=${Date.now()}`, { cache: 'no-store' });
+        const uRes = await fetch(`/api/scl?action=dno_get_user_data&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`, { cache: 'no-store' });
         if (uRes.ok) {
           const uDataRaw = await uRes.json();
           const uData = uDataRaw.data || uDataRaw;
@@ -314,7 +342,7 @@ function DashboardContent() {
       }
 
       try {
-        const poolRes = await fetch(`/api/scl?type=dno_pool&user_id=${session.user.id}&t=${Date.now()}`, { cache: 'no-store' });
+        const poolRes = await fetch(`/api/scl?type=dno_pool&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`, { cache: 'no-store' });
         if (poolRes.ok) {
           const poolData = await poolRes.json();
           const allotted = poolData.allotted_entries !== undefined ? poolData.allotted_entries : 0;
@@ -347,7 +375,7 @@ function DashboardContent() {
     if (status === 'authenticated') {
       loadAccountData();
     } else if (status === 'unauthenticated') {
-      window.location.href = '/dno'; 
+      window.location.href = getDnoLobbyPath();
     }
   }, [status, loadAccountData]);
 
@@ -371,7 +399,7 @@ function DashboardContent() {
 
     const delayDebounceFn = setTimeout(async () => {
       try {
-        const res = await fetch(`https://api.sleeper.app/v1/user/${sleeperInput.trim()}`);
+        const res = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperInput.trim())}`);
         if (!res.ok) throw new Error("Sleeper account not found");
         const data = await res.json();
         
@@ -408,7 +436,6 @@ function DashboardContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'dno_update_sleeper',
-          user_id: session.user.id,
           dno_sleeper_id: sleeperIdToSave,
           dno_sleeper_username: sleeperUsernameToSave
         })
@@ -443,13 +470,18 @@ function DashboardContent() {
   const executeStripeCheckout = async () => {
     setIsProcessing(true);
     try {
-      // Check if user is already a paid FSAN member via their session
-      const isExistingMember = session?.user?.role === 'pro' || session?.user?.role === 'pro_plus';
-      
+      // Check if user is already a paid FSAN member via NextAuth's session.user.tier / roles
+      const userTier = session?.user?.tier;
+      const userRoles = Array.isArray(session?.user?.roles) ? session.user.roles : [];
+      const isExistingMember =
+        userTier === 'pro' ||
+        userTier === 'pro-plus' ||
+        userRoles.some((r) => r === 'pro' || r === 'pro_plus' || r === 'pro-plus');
+
       const isFirstTicket = ticketCount <= 0 && userJoinedCount === 0;
-      
+
       // If they are already a member, DO NOT give them the bundle trial.
-      // Force them to the standard 'extra ticket' checkout.
+      // Force them to the standard 'extra ticket' checkout (backend also double-checks Stripe).
       const purchaseType = (isFirstTicket && !isExistingMember) ? 'dno_bundle' : 'dno_extra_ticket';
 
       const res = await fetch('/api/stripe/checkout', {
@@ -460,9 +492,7 @@ function DashboardContent() {
           quantity: purchaseQuantity,
           donationAmount: donationAmount,
           isAnonymous: isAnonymous,
-          userId: session.user.id,
-          email: session.user.email,
-          returnUrl: `${window.location.origin}/dno/dashboard`
+          returnUrl: getDnoDashboardUrl(activeTab)
         })
       });
       const data = await res.json();
@@ -487,7 +517,7 @@ function DashboardContent() {
         body: JSON.stringify({ 
           userId: session.user.id, 
           email: session.user.email, 
-          returnUrl: window.location.href 
+          returnUrl: getDnoDashboardUrl('account')
         })
       });
       const data = await res.json();
@@ -509,7 +539,7 @@ function DashboardContent() {
     setModalLoading(true);
     setModalData(null);
     try {
-      const res = await fetch(`/api/scl?action=dno_get_user_details&user_id=${team.ownerId}&league_id=${team.leagueId}&t=${Date.now()}`);
+      const res = await fetch(`/api/scl?action=dno_get_user_details&user_id=${encodeURIComponent(team.ownerId)}&league_id=${encodeURIComponent(team.leagueId)}&t=${Date.now()}`);
       const json = await res.json();
       if (json.success) setModalData(json.data);
     } catch (err) {
@@ -521,7 +551,7 @@ function DashboardContent() {
 
   const handleShareRoster = (leagueId) => {
     setActiveTab('share');
-    router.push(`?tab=share&leagueId=${leagueId}`, { scroll: false });
+    router.push(`?tab=share&leagueId=${encodeURIComponent(leagueId)}`, { scroll: false });
   };
 
   const handleManualRefresh = async () => {
@@ -549,7 +579,7 @@ function DashboardContent() {
     <main className="flex-1 w-full max-w-[1400px] mx-auto px-4 md:px-8 pt-28 pb-24 z-10 relative">
       
       <Link 
-        href="/dno" 
+        href={getDnoLobbyPath()} 
         className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-gray-400 hover:text-white transition-colors mb-4 group"
       >
         <ArrowLeft size={16} className="text-[#1b75bb] group-hover:-translate-x-1 transition-transform" />
