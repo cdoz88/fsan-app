@@ -19,7 +19,7 @@ const sanitizeDescription = (dirty) => sanitizeHtml(dirty, {
 });
 
 // Hardened rich-text sanitizer: blocks all <script> tags (preventing XSS) while preserving
-// safe markup for YouTube iframes, Getty Images containers, and X/Twitter blockquote embeds.
+// safe markup for YouTube iframes, Getty Images placeholders, and X/Twitter blockquote embeds.
 const sanitizeRichText = (dirty) => sanitizeHtml(dirty, { 
     allowedTags: sanitizeHtml.defaults.allowedTags.concat([ 'iframe', 'img', 'figure', 'figcaption' ]),
     allowedAttributes: {
@@ -38,6 +38,7 @@ const sanitizeRichText = (dirty) => sanitizeHtml(dirty, {
         'www.youtube-nocookie.com',
         'youtu.be',
         'embed.gettyimages.com',
+        'embed-cdn.gettyimages.com',
         'platform.twitter.com',
         'embed.acast.com',
         'widget.spreaker.com',
@@ -45,6 +46,64 @@ const sanitizeRichText = (dirty) => sanitizeHtml(dirty, {
         'open.spotify.com'
     ]
 });
+
+// Safely extracts Getty Images widget parameters as pure data (no <script> execution or eval).
+// Every extracted value is validated against a strict allowlist regex before passing to Getty's loader.
+function extractGettyConfigs(rawHtml) {
+  if (!rawHtml || typeof rawHtml !== 'string') return [];
+
+  const configs = [];
+  const loadRegex = /gie\.widgets\.load\s*\(\s*\{([\s\S]*?)\}\s*\)/gi;
+  let match;
+
+  const extractStringField = (body, key, pattern) => {
+    const fieldRegex = new RegExp(`(?:['"]?${key}['"]?)\\s*:\\s*['"]([^'"]+)['"]`, 'i');
+    const m = body.match(fieldRegex);
+    if (!m) return null;
+    const val = m[1].replace(/\\\//g, '/').trim();
+    return pattern.test(val) ? val : null;
+  };
+
+  const extractItemsField = (body) => {
+    const strVal = extractStringField(body, 'items', /^\d+(?:,\d+)*$/);
+    if (strVal) return strVal;
+    const numMatch = body.match(/(?:['"]?items['"]?)\s*:\s*(\d+)/i);
+    return numMatch ? numMatch[1] : null;
+  };
+
+  const extractDimensionField = (body, key) => {
+    const strVal = extractStringField(body, key, /^\d+(?:px|%)?$/i);
+    if (strVal) return strVal;
+    const numMatch = body.match(new RegExp(`(?:['"]?${key}['"]?)\\s*:\\s*(\\d+)`, 'i'));
+    return numMatch ? `${numMatch[1]}px` : null;
+  };
+
+  const extractBooleanField = (body, key, fallback = false) => {
+    const boolRegex = new RegExp(`(?:['"]?${key}['"]?)\\s*:\\s*['"]?(true|false)['"]?`, 'i');
+    const m = body.match(boolRegex);
+    if (!m) return fallback;
+    return m[1].toLowerCase() === 'true';
+  };
+
+  while ((match = loadRegex.exec(rawHtml)) !== null) {
+    const body = match[1];
+    const id = extractStringField(body, 'id', /^[A-Za-z0-9_.:-]{3,80}$/);
+    const sig = extractStringField(body, 'sig', /^[A-Za-z0-9+/=_-]{8,120}$/);
+    const items = extractItemsField(body);
+
+    if (!id || !sig || !items) continue;
+
+    const w = extractDimensionField(body, 'w') || '594px';
+    const h = extractDimensionField(body, 'h') || '396px';
+    const tld = extractStringField(body, 'tld', /^[a-z]{2,3}(?:\.[a-z]{2})?$/i) || 'com';
+    const caption = extractBooleanField(body, 'caption', true);
+    const is360 = extractBooleanField(body, 'is360', false);
+
+    configs.push({ id, sig, w, h, items, caption, tld, is360 });
+  }
+
+  return configs;
+}
 
 // 🚀 BULLETPROOF FALLBACK: Direct DOM Mutation Quality Ladder
 const SafeImage = ({ src, className, alt = "", loading }) => {
@@ -176,16 +235,38 @@ const ArticleContent = React.memo(function ArticleContent({ content, sportThemeH
       const container = document.getElementById('article-content-container');
       if (!container) return;
 
-      // 1. Safe on-demand loader for Getty Images embeds
-      if (container.querySelector('.gettyimages-embed, .gie-single')) {
-        if (!document.getElementById('getty-script')) {
-          const script = document.createElement('script');
-          script.id = 'getty-script';
-          script.src = 'https://embed.gettyimages.com/embed/5/2';
-          script.async = true;
-          document.body.appendChild(script);
-        } else if (window.getty) {
-          try { window.getty.Init(); } catch (e) {}
+      // 1. Safe on-demand loader for Getty Images embeds (validated pure data only, zero <script> execution)
+      const gettyConfigs = extractGettyConfigs(content);
+      if (gettyConfigs.length > 0) {
+        const loadGettyWidgets = () => {
+          if (!window.gie?.widgets?.load) return;
+          gettyConfigs.forEach((cfg) => {
+            const anchor = document.getElementById(cfg.id);
+            if (anchor && !anchor.dataset.gieLoaded) {
+              anchor.dataset.gieLoaded = 'true';
+              try {
+                window.gie.widgets.load(cfg);
+              } catch (e) {}
+            }
+          });
+        };
+
+        if (window.gie?.widgets?.load) {
+          loadGettyWidgets();
+        } else {
+          window.gie = window.gie || function (c) {
+            (window.gie.q = window.gie.q || []).push(c);
+          };
+          window.gie(loadGettyWidgets);
+
+          if (!document.getElementById('getty-widgets-script')) {
+            const script = document.createElement('script');
+            script.id = 'getty-widgets-script';
+            script.src = 'https://embed-cdn.gettyimages.com/widgets.js';
+            script.charset = 'utf-8';
+            script.async = true;
+            document.body.appendChild(script);
+          }
         }
       }
 
