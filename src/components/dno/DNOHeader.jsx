@@ -7,6 +7,19 @@ import { LogOut, User } from 'lucide-react';
 export default function DNOHeader({ onOpenAuthModal }) {
   const { data: session, status } = useSession();
 
+  const handleSignOut = () => {
+    if (typeof window !== 'undefined') {
+      const isDnoDomain = window.location.hostname.toLowerCase().includes('draftnightout.com');
+      const targetUrl = isDnoDomain
+        ? `${window.location.origin}/`
+        : `${window.location.origin}/dno`;
+      signOut({ callbackUrl: targetUrl });
+      return;
+    }
+
+    signOut({ callbackUrl: '/dno' });
+  };
+
   return (
     <header className="absolute top-0 left-0 right-0 w-full z-50 flex items-center justify-between px-6 py-6 bg-gradient-to-b from-black/80 via-black/40 to-transparent pointer-events-auto">
       {/* Logo */}
@@ -34,7 +47,7 @@ export default function DNOHeader({ onOpenAuthModal }) {
             
             {/* Log Out Button */}
             <button 
-              onClick={() => signOut({ callbackUrl: '/dno' })}
+              onClick={handleSignOut}
               className="px-4 sm:px-5 py-2 rounded-full border border-gray-700 bg-black/40 text-gray-300 text-xs font-bold uppercase tracking-widest hover:text-white hover:border-gray-500 hover:bg-black/60 transition-colors flex items-center gap-2 backdrop-blur-sm"
             >
               <LogOut size={14} /> Log Out

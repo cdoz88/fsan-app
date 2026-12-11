@@ -2,6 +2,17 @@ import NextAuth from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import GoogleProvider from "next-auth/providers/google";
 
+// Trusted origins shared across this Next.js deployment (prevents Open Redirect attacks)
+const ALLOWED_AUTH_ORIGINS = new Set([
+  "https://fsan.com",
+  "https://www.fsan.com",
+  "https://draftnightout.com",
+  "https://www.draftnightout.com",
+  "https://board.draftnightout.com",
+  "https://www.board.draftnightout.com",
+  ...(process.env.NODE_ENV !== "production" ? ["http://localhost:3000"] : []),
+]);
+
 // 🚀 FIXED: Added "export" so other API routes can securely reference authOptions
 export const authOptions = {
   providers: [
@@ -97,6 +108,24 @@ export const authOptions = {
     })
   ],
   callbacks: {
+    // 🛡️ Allow safe sign-in / sign-out redirects across both fsan.com and draftnightout.com
+    async redirect({ url, baseUrl }) {
+      if (url.startsWith("/")) {
+        return `${baseUrl}${url}`;
+      }
+
+      try {
+        const parsedUrl = new URL(url);
+        if (parsedUrl.origin === baseUrl || ALLOWED_AUTH_ORIGINS.has(parsedUrl.origin)) {
+          return url;
+        }
+      } catch {
+        // Malformed URL; safely fall back to baseUrl below
+      }
+
+      return baseUrl;
+    },
+
     // 🚀 FIX: Intercept "update" triggers and fetch fresh roles from WordPress, and manage Google tokens
     async jwt({ token, user, account, trigger }) {
       

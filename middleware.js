@@ -4,7 +4,7 @@ import { NextResponse } from 'next/server';
 const RESTRICTED_STATES = ['WA', 'NV', 'MT', 'HI', 'ID', 'LA', 'AZ', 'IA'];
 
 export function middleware(request) {
-  const url = request.nextUrl;
+  const url = request.nextUrl.clone();
   const hostname = request.headers.get('host');
   const cleanHost = hostname?.split(':')[0]?.toLowerCase();
 
@@ -15,6 +15,16 @@ export function middleware(request) {
   // 1. Redirect old FSAN bookmark path directly to DraftNightOut.com
   if (url.pathname.startsWith('/football/draft-night-out')) {
     return NextResponse.redirect('https://draftnightout.com', 301);
+  }
+
+  // 1b. Keep production DNO routes strictly on draftnightout.com (excludes /dno-welcome on fsan.com)
+  if (
+    (cleanHost === 'fsan.com' || cleanHost === 'www.fsan.com') &&
+    (url.pathname === '/dno' || url.pathname.startsWith('/dno/'))
+  ) {
+    const cleanPath = url.pathname.replace(/^\/dno/, '') || '/';
+    const dnoRedirectUrl = new URL(`${cleanPath}${url.search}`, 'https://draftnightout.com');
+    return NextResponse.redirect(dnoRedirectUrl, 307);
   }
 
   // 2. Subdomain Routing for Live Draft Board (board.draftnightout.com -> /dno-draft)
