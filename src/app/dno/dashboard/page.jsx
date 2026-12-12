@@ -3,7 +3,7 @@ import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { Trophy, Share2, Gift, UserCog, ArrowLeft, Loader2 } from 'lucide-react';
+import { Trophy, Share2, Gift, UserCog, ShieldAlert, ArrowLeft, Loader2 } from 'lucide-react';
 
 // Importing Modular Components
 import DNOHeader from '../../../components/dno/DNOHeader';
@@ -11,14 +11,11 @@ import GraphicTab from '../../../components/dno/tabs/GraphicTab';
 import MyLeaguesTab from '../../../components/dno/tabs/dashboard/MyLeaguesTab';
 import PerksTab from '../../../components/dno/tabs/dashboard/PerksTab';
 import AccountTab from '../../../components/dno/tabs/dashboard/AccountTab';
+import AdminTab from '../../../components/dno/tabs/dashboard/AdminTab';
 import PurchaseModal from '../../../components/dno/dashboard/PurchaseModal';
 import StatsModal from '../../../components/dno/dashboard/StatsModal';
 import DashboardHero from '../../../components/dno/dashboard/DashboardHero';
 
-/**
- * Resolves clean paths on draftnightout.com ('/' and '/dashboard')
- * while preserving '/dno' and '/dno/dashboard' on localhost during development.
- */
 function isCleanDnoHost() {
   if (typeof window === 'undefined') return false;
   return window.location.hostname.toLowerCase().includes('draftnightout.com');
@@ -42,6 +39,11 @@ function DashboardContent() {
   const { data: session, status } = useSession();
   const searchParams = useSearchParams();
   const router = useRouter();
+
+  // Check if the authenticated user holds the WordPress Administrator role
+  const isWordPressAdmin =
+    Array.isArray(session?.user?.roles) &&
+    session.user.roles.some((r) => String(r).toLowerCase() === 'administrator');
 
   const initialTab = searchParams.get('tab') || 'my-leagues';
   const [activeTab, setActiveTab] = useState(initialTab);
@@ -81,7 +83,6 @@ function DashboardContent() {
 
   const getDnoStorageKey = (userId) => `dno_dedicated_sleeper_${userId}`;
 
-  // Clean up ?checkout=success/canceled from the URL bar without breaking clean domain routing
   useEffect(() => {
     const checkoutStatus = searchParams.get('checkout');
     if (checkoutStatus && typeof window !== 'undefined') {
@@ -146,14 +147,21 @@ function DashboardContent() {
     }
   }, [session]);
 
+  // Sync tab from URL and block non-admins from accessing ?tab=admin
   useEffect(() => {
     const tabFromUrl = searchParams.get('tab');
+    if (tabFromUrl === 'admin' && status === 'authenticated' && !isWordPressAdmin) {
+      setActiveTab('my-leagues');
+      router.replace('?tab=my-leagues', { scroll: false });
+      return;
+    }
     if (tabFromUrl) {
       setActiveTab(tabFromUrl);
     }
-  }, [searchParams]);
+  }, [searchParams, status, isWordPressAdmin, router]);
 
   const handleTabClick = (tabId) => {
+    if (tabId === 'admin' && !isWordPressAdmin) return;
     setActiveTab(tabId);
     router.push(`?tab=${encodeURIComponent(tabId)}`, { scroll: false });
   };
@@ -223,7 +231,6 @@ function DashboardContent() {
           poolMap[String(l.id)] = l;
         });
 
-        // Merge authenticated user's joined_leagues_details (which includes their private invite_link)
         joinedDetails.forEach(l => {
           validDnoLeagueIds.add(String(l.id));
           poolMap[String(l.id)] = {
@@ -469,7 +476,6 @@ function DashboardContent() {
   const executeStripeCheckout = async () => {
     setIsProcessing(true);
     try {
-      // Check if user is already a paid FSAN member via NextAuth's session.user.tier / roles
       const userTier = session?.user?.tier;
       const userRoles = Array.isArray(session?.user?.roles) ? session.user.roles : [];
       const isExistingMember =
@@ -478,9 +484,6 @@ function DashboardContent() {
         userRoles.some((r) => r === 'pro' || r === 'pro_plus' || r === 'pro-plus');
 
       const isFirstTicket = ticketCount <= 0 && userJoinedCount === 0;
-
-      // If they are already a member, DO NOT give them the bundle trial.
-      // Force them to the standard 'extra ticket' checkout (backend also double-checks Stripe).
       const purchaseType = (isFirstTicket && !isExistingMember) ? 'dno_bundle' : 'dno_extra_ticket';
 
       const res = await fetch('/api/stripe/checkout', {
@@ -661,6 +664,17 @@ function DashboardContent() {
           <div className="flex items-center gap-2"><UserCog size={16} /> Account</div>
           {activeTab === 'account' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>}
         </button>
+
+        {/* WordPress Administrator Exclusive Tab */}
+        {isWordPressAdmin && (
+          <button 
+            onClick={() => handleTabClick('admin')}
+            className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${activeTab === 'admin' ? 'text-[#f5a623]' : 'text-amber-500/70 hover:text-[#f5a623]'}`}
+          >
+            <div className="flex items-center gap-2"><ShieldAlert size={16} /> Admin</div>
+            {activeTab === 'admin' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#f5a623] to-[#c30b16] rounded-t-full"></div>}
+          </button>
+        )}
       </div>
 
       {/* Dynamic Tab Content */}
@@ -695,6 +709,9 @@ function DashboardContent() {
             handleBillingPortal={handleBillingPortal}
             isPortalLoading={isPortalLoading}
           />
+        )}
+        {activeTab === 'admin' && isWordPressAdmin && (
+          <AdminTab />
         )}
       </div>
 

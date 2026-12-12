@@ -7,13 +7,21 @@ export const dynamic = 'force-dynamic';
 const WP_AJAX_URL = 'https://admin.fsan.com/wp-admin/admin-ajax.php';
 const WP_GRAPHQL_URL = process.env.WP_GRAPHQL_URL || 'https://admin.fsan.com/graphql';
 
-// Block state-mutating WordPress actions from ever being triggered via GET requests
+// Block state-mutating & admin WordPress actions from ever being triggered via GET requests
 const BLOCKED_GET_ACTIONS = new Set([
   'dno_log_user_entry',
   'dno_join_league',
   'dno_update_sleeper',
   'dno_deactivate_profile',
+  'dno_admin_save_site_content',
 ]);
+
+function isSessionAdmin(session) {
+  return (
+    Array.isArray(session?.user?.roles) &&
+    session.user.roles.some((r) => String(r).toLowerCase() === 'administrator')
+  );
+}
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
@@ -48,7 +56,6 @@ export async function GET(request) {
         });
       }
 
-      // Only expose public metadata (never invite_link) for available lobby divisions
       const sanitizedLeagues = wpData.data.leagues.map((l) => ({
         id: l.id,
         name: l.name,
@@ -102,7 +109,7 @@ export async function GET(request) {
       return NextResponse.json({ success: false, message: 'Action or type required' }, { status: 400 });
     }
 
-    if (BLOCKED_GET_ACTIONS.has(action)) {
+    if (BLOCKED_GET_ACTIONS.has(action) || action.startsWith('dno_admin_')) {
       return NextResponse.json({ success: false, message: 'Method not allowed for this action' }, { status: 405 });
     }
 
@@ -122,8 +129,6 @@ export async function POST(request) {
     const contentType = request.headers.get('content-type') || '';
     const wpWebhookSecret = process.env.WP_WEBHOOK_SECRET;
 
-    // Parse JSON upfront if content-type is application/json so we can handle
-    // the pre-login legacy trial check before enforcing session authentication
     let jsonBody = null;
     if (contentType.includes('application/json')) {
       jsonBody = await request.json();
@@ -172,7 +177,6 @@ export async function POST(request) {
           console.warn('Server legacy trial check failed:', err);
         }
 
-        // Return a generic response so unauthenticated callers cannot enumerate user emails
         return NextResponse.json({ success: true });
       }
     }
@@ -183,10 +187,49 @@ export async function POST(request) {
       return NextResponse.json({ success: false, message: 'Authentication required' }, { status: 401 });
     }
 
-    // 🚀 Handle JSON payloads cleanly (spot claims, DNO Sleeper sync, profile deactivation, etc.)
     if (jsonBody !== null) {
-      // Reserve/Claim Spot logic (enforces ticket balance, roster capacity, and releases invite_link)
-      if (jsonBody.action === 'claim-spot' || url.searchParams.get('action') === 'claim-spot') {
+      const requestedAction = String(jsonBody.action || url.searchParams.get('action') || '');
+
+      // 🔐 DOUBLE-LOCKED ADMIN ACTIONS (Requires NextAuth Admin Role + Server Secret + WP DB Role Check)
+      if (requestedAction.startsWith('dno_admin_')) {
+        if (!isSessionAdmin(session)) {
+          return NextResponse.json(
+            { success: false, message: 'Forbidden: WordPress Administrator access required.' },
+            { status: 403 }
+          );
+        }
+
+        if (!wpWebhookSecret) {
+          console.error('Missing WP_WEBHOOK_SECRET for admin action:', requestedAction);
+          return NextResponse.json(
+            { success: false, message: 'Server configuration error.' },
+            { status: 500 }
+          );
+        }
+
+        const adminPayload = {
+          ...jsonBody,
+          action: requestedAction,
+          admin_user_id: Number(session.user.id),
+          secret: wpWebhookSecret,
+        };
+
+        const wpAdminRes = await fetch(
+          `${WP_AJAX_URL}?action=${encodeURIComponent(requestedAction)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(adminPayload),
+            cache: 'no-store',
+          }
+        );
+
+        const wpAdminJson = await wpAdminRes.json();
+        return NextResponse.json(wpAdminJson, { status: wpAdminJson.success ? 200 : 400 });
+      }
+
+      // Reserve/Claim Spot logic
+      if (requestedAction === 'claim-spot') {
         if (!wpWebhookSecret) {
           console.error('Missing WP_WEBHOOK_SECRET environment variable for claim-spot.');
           return NextResponse.json(
@@ -223,8 +266,6 @@ export async function POST(request) {
           ? wpData.data.joined_leagues_details
           : [];
 
-        // If the user already reserved a spot in this division, return their invite link
-        // without charging another ticket.
         if (alreadyJoinedIds.includes(leagueId)) {
           const existingLeague = joinedDetails.find((l) => String(l.id) === leagueId);
           if (existingLeague?.invite_link) {
@@ -246,7 +287,6 @@ export async function POST(request) {
           );
         }
 
-        // Verify the league exists in the active pool and has a valid invite link
         const targetedLeague = (wpData.data.leagues || []).find((l) => String(l.id) === leagueId);
         if (!targetedLeague) {
           return NextResponse.json(
@@ -255,7 +295,6 @@ export async function POST(request) {
           );
         }
 
-        // Check live Sleeper capacity before deducting a ticket
         let currentSleeperCount = Number(targetedLeague.filled_spots || 0);
         const totalSpots = Number(targetedLeague.total_spots || 12);
         try {
@@ -275,7 +314,6 @@ export async function POST(request) {
           return NextResponse.json({ success: false, message: 'This draft room is full!' }, { status: 400 });
         }
 
-        // Deduct 1 ticket and log the league in WordPress
         const ledgerFormData = new FormData();
         ledgerFormData.append('action', 'dno_log_user_entry');
         ledgerFormData.append('user_id', String(session.user.id));
@@ -303,8 +341,6 @@ export async function POST(request) {
           );
         }
 
-        // Re-fetch the user's joined_leagues_details now that leagueId is recorded on their account
-        // so we can return the private invite_link securely to this verified ticket holder.
         const confirmParams = new URLSearchParams({
           action: 'dno_get_leagues_pool',
           user_id: String(session.user.id),
@@ -333,24 +369,20 @@ export async function POST(request) {
         });
       }
 
-      // Block direct bypass calls to dno_log_user_entry / dno_join_league so ticket balance
-      // can never be skipped via raw JSON actions
-      if (jsonBody.action === 'dno_log_user_entry' || jsonBody.action === 'dno_join_league') {
+      if (requestedAction === 'dno_log_user_entry' || requestedAction === 'dno_join_league') {
         return NextResponse.json(
           { success: false, message: 'Use claim-spot to reserve a division entry.' },
           { status: 400 }
         );
       }
 
-      // Convert other JSON actions (e.g., dno_update_sleeper, dno_deactivate_profile) into URLSearchParams
       const params = new URLSearchParams();
       Object.keys(jsonBody).forEach((key) => {
-        if (key !== 'user_id' && key !== 'secret') {
+        if (key !== 'user_id' && key !== 'secret' && key !== 'admin_user_id') {
           params.append(key, jsonBody[key]);
         }
       });
 
-      // Enforce authenticated user ID so a user cannot overwrite another user's profile
       params.set('user_id', String(session.user.id));
 
       const wpRes = await fetch(WP_AJAX_URL, {
@@ -363,20 +395,23 @@ export async function POST(request) {
       return NextResponse.json(data);
     }
 
-    // Handle standard FormData submissions
     const incomingFormData = await request.formData();
-    const formAction = incomingFormData.get('action');
+    const formAction = String(incomingFormData.get('action') || '');
 
-    if (formAction === 'dno_log_user_entry' || formAction === 'dno_join_league') {
+    if (
+      formAction === 'dno_log_user_entry' ||
+      formAction === 'dno_join_league' ||
+      formAction.startsWith('dno_admin_')
+    ) {
       return NextResponse.json(
-        { success: false, message: 'Use claim-spot to reserve a division entry.' },
+        { success: false, message: 'Invalid submission method for this action.' },
         { status: 400 }
       );
     }
 
     const outgoingFormData = new FormData();
     for (const [key, value] of incomingFormData.entries()) {
-      if (key !== 'user_id' && key !== 'secret') {
+      if (key !== 'user_id' && key !== 'secret' && key !== 'admin_user_id') {
         outgoingFormData.append(key, value);
       }
     }

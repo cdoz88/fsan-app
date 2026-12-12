@@ -17,16 +17,16 @@ const ALLOWED_ORIGINS = [
 ];
 
 /**
- * Sanitizes custom donor/business display names before storing in Stripe metadata.
- * Strips HTML tags and control characters and caps length at 60 characters.
+ * Sanitizes plain text strings (donor display names, dynamic charity names)
+ * before storing in Stripe metadata or line-item descriptions.
  */
-function sanitizeDonorName(rawName) {
-  if (typeof rawName !== 'string') return '';
-  return rawName
+function sanitizePlainText(raw, maxLen = 60) {
+  if (typeof raw !== 'string') return '';
+  return raw
     .replace(/<[^>]*>/g, '')
     .replace(/[\u0000-\u001F\u007F]/g, '')
     .trim()
-    .slice(0, 60);
+    .slice(0, maxLen);
 }
 
 /**
@@ -95,6 +95,7 @@ export async function POST(req) {
       quantity = 1,
       donationAmount = 0,
       donorName = '',
+      charityName = '',
       isAnonymous = false,
     } = body;
 
@@ -117,8 +118,9 @@ export async function POST(req) {
       );
     }
 
-    // Sanitize optional custom / business display name
-    const cleanDonorName = sanitizeDonorName(donorName);
+    // Sanitize optional custom / business display name and dynamic charity organization name
+    const cleanDonorName = sanitizePlainText(donorName, 60);
+    const safeCharityName = sanitizePlainText(charityName, 80) || 'our featured charity';
 
     // --- 🚀 BULLETPROOF STRIPE SUBSCRIPTION CHECK ---
     // If the frontend asks for a bundle, verify they don't already have an active subscription.
@@ -189,7 +191,7 @@ export async function POST(req) {
         },
       ];
     } else if (type === 'dno_donation_only') {
-      // 💚 STANDALONE MISSION 22 CHARITY DONATION
+      // 💚 STANDALONE CHARITY DONATION
       if (parsedDonation < 1) {
         return NextResponse.json(
           { error: 'Please enter a valid donation amount of at least $1.00.' },
@@ -224,7 +226,7 @@ export async function POST(req) {
           currency: 'usd',
           product_data: {
             name: 'DNO Charity Donation',
-            description: '100% of this donation goes directly to supporting Mission 22!',
+            description: `100% of this donation goes directly to supporting ${safeCharityName}!`,
           },
           unit_amount: Math.round(parsedDonation * 100), // Stripe requires cents
         },
@@ -272,7 +274,6 @@ export async function POST(req) {
     };
 
     // Only pre-fill customer_email and client_reference_id when authenticated
-    // (For guest donors, Stripe Checkout will prompt for their receipt email automatically)
     if (isAuthenticated) {
       sessionConfig.customer_email = session.user.email;
       sessionConfig.client_reference_id = String(session.user.id);
