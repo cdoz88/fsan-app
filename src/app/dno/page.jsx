@@ -14,8 +14,6 @@ import RulesTab from '../../components/dno/tabs/RulesTab';
 import SponsorsTab from '../../components/dno/tabs/SponsorsTab';
 import CharityTab from '../../components/dno/tabs/CharityTab';
 import CommunityTab from '../../components/dno/tabs/CommunityTab';
-
-// 🚀 FIXED: Updated import path and component name
 import DNOLeaderboard from '../../components/dno/DNOLeaderboard';
 
 function isCleanDnoHost() {
@@ -36,9 +34,10 @@ function PublicPageContent() {
   const [activeTab, setActiveTab] = useState(initialTab);
   const [draftView, setDraftView] = useState('online');
   const [showAuthModal, setShowAuthModal] = useState(null); // 'login' or 'register'
+  const [checkoutBanner, setCheckoutBanner] = useState(null);
 
   const [leagues, setLeagues] = useState([]);
-  const [joinedLeagueIds, setJoinedLeagueIds] = useState([]); // Tracks user's joined leagues
+  const [joinedLeagueIds, setJoinedLeagueIds] = useState([]);
   const [loadingLeagues, setLoadingLeagues] = useState(true);
   const [liveLeaderboard, setLiveLeaderboard] = useState({ teams: [] });
   const [liveSeasonLabel, setLiveSeasonLabel] = useState("2026 SEASON");
@@ -55,11 +54,29 @@ function PublicPageContent() {
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
 
-  // Sync tab state if URL parameter changes
+  // Sync tab state & handle ?checkout=success/canceled returns (e.g., from Live Event tickets or Charity donations)
   useEffect(() => {
     const tabFromUrl = searchParams.get('tab');
     if (tabFromUrl) {
       setActiveTab(tabFromUrl);
+    }
+
+    const checkoutStatus = searchParams.get('checkout');
+    if (checkoutStatus && typeof window !== 'undefined') {
+      if (checkoutStatus === 'success') {
+        if (tabFromUrl === 'drafts') {
+          setDraftView('live');
+          setCheckoutBanner("Live Event ticket confirmed! You're automatically on the event check-in list.");
+        } else if (tabFromUrl === 'charity') {
+          setCheckoutBanner('Thank you for your donation! Your contribution has been recorded.');
+        }
+      }
+
+      const nextParams = new URLSearchParams(searchParams.toString());
+      nextParams.delete('checkout');
+      const queryString = nextParams.toString();
+      const cleanUrl = `${window.location.pathname}${queryString ? `?${queryString}` : ''}`;
+      window.history.replaceState(null, '', cleanUrl);
     }
   }, [searchParams]);
 
@@ -99,16 +116,15 @@ function PublicPageContent() {
         setTicketsAvailable(Math.max(0, allotted - joined));
         setUserJoinedCount(joined);
         
-        // Populate the joined leagues to gray out buttons
         if (data.joined_leagues) {
           setJoinedLeagueIds(data.joined_leagues.map(String));
         }
       }
     } catch (err) {
-       console.warn("Failed syncing live DNO array: ", err);
-     } finally {
-       setLoadingLeagues(false);
-     }
+      console.warn("Failed syncing live DNO array: ", err);
+    } finally {
+      setLoadingLeagues(false);
+    }
   }, [session]);
 
   // Fetch live leaderboard
@@ -121,8 +137,8 @@ function PublicPageContent() {
         if (json.data.season_label) setLiveSeasonLabel(json.data.season_label.toUpperCase());
       }
     } catch (err) {
-       console.warn("Failed loading live leaderboard: ", err);
-     }
+      console.warn("Failed loading live leaderboard: ", err);
+    }
   }, []);
 
   // Check if the user is qualified for the Playoff Challenge
@@ -204,7 +220,7 @@ function PublicPageContent() {
     }
   };
 
-  // Server-validated League Spot Claim (enforces ticket balance & capacity before releasing invite_link)
+  // Server-validated League Spot Claim
   const executeJoin = async () => {
     if (!confirmingLeague || !session?.user?.id) return;
     setIsProcessing(true);
@@ -238,7 +254,6 @@ function PublicPageContent() {
     }
   };
 
-  // Extract invite link returned by claim-spot after ticket verification
   const targetInviteLink = confirmingLeague?.invite_link 
     || confirmingLeague?.inviteLink 
     || confirmingLeague?.sleeper_invite_link 
@@ -258,7 +273,7 @@ function PublicPageContent() {
         />
       )}
 
-      {/* Dedicated Ticket Purchase Modal */}
+      {/* Dedicated Online Ticket Purchase Modal */}
       {showPurchaseModal && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
            <div className="bg-[#151515] p-8 rounded-3xl border border-gray-800 text-center text-white shadow-2xl w-full max-w-md relative overflow-hidden my-auto">
@@ -446,7 +461,6 @@ function PublicPageContent() {
                         target="_blank"
                         rel="noopener noreferrer"
                         onClick={() => {
-                          // Allow the mobile OS 1 second to deep link to the Sleeper app before gracefully redirecting the background tab to the Dashboard.
                           setTimeout(() => {
                             setConfirmingLeague(null);
                             setJoinSuccess(false);
@@ -500,7 +514,6 @@ function PublicPageContent() {
             <span className="inline-block py-1.5 px-4 rounded-full bg-[#1b75bb]/20 border border-[#1b75bb]/30 text-[#f5a623] font-bold text-[10px] uppercase tracking-widest mb-4 backdrop-blur-sm">The Biggest Fantasy Hang of the Year</span>
             <h1 className="text-4xl sm:text-5xl md:text-7xl font-black italic tracking-tighter leading-none drop-shadow-2xl text-white uppercase mb-2">Draft Night Out</h1>
             
-            {/* Powered By Label */}
             <div className="flex items-center gap-2 mb-4 opacity-80">
               <span className="text-gray-400 text-[10px] md:text-xs font-bold uppercase tracking-widest">Powered by</span>
               <span className="text-white text-[10px] md:text-xs font-black uppercase tracking-widest drop-shadow-md">Fantasy Sports Advice Network</span>
@@ -513,7 +526,23 @@ function PublicPageContent() {
         {/* Dynamic Content Container */}
         <div className="w-full max-w-[1600px] mx-auto px-4 md:px-8 lg:px-10">
           
-          {/* Tab Navigation with Hash/Query Linking */}
+          {checkoutBanner && (
+            <div className="max-w-5xl mx-auto mb-6 bg-emerald-950/60 border border-emerald-500/40 rounded-2xl p-4 flex items-center justify-between gap-3 text-emerald-300 text-xs font-black uppercase tracking-wider">
+              <div className="flex items-center gap-2.5">
+                <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
+                <span>{checkoutBanner}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckoutBanner(null)}
+                className="text-emerald-400 hover:text-white p-1"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          )}
+
+          {/* Tab Navigation */}
           <div className="flex items-center justify-start lg:justify-center gap-2 md:gap-4 py-2 px-2 md:px-4 mb-10 bg-[#151515] rounded-2xl border border-gray-800/50 w-full lg:w-fit mx-auto shadow-inner overflow-x-auto scrollbar-hide">
             {[
               { id: 'drafts', icon: MonitorSmartphone, label: 'Drafts' },
@@ -555,11 +584,10 @@ function PublicPageContent() {
                     setConfirmingLeague(league);
                   }
                 }}
-               />
+              />
             )}
             {activeTab === 'leaderboard' && (
               <div className="animate-in fade-in slide-in-from-bottom-4 duration-500">
-                {/* 🚀 FIXED: Replaced <Leaderboard> with <DNOLeaderboard> */}
                 <DNOLeaderboard initialLeaderboard={liveLeaderboard} overrideSeasonLabel={liveSeasonLabel} />
               </div>
             )}

@@ -40,7 +40,7 @@
     "stripe": "^21.0.1",
     "tailwind-merge": "^3.5.0",
     "tmi.js": "^1.8.5",
-    "websocket-driver": "^0.7.5"
+    "websocket-driver": "^0.8.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

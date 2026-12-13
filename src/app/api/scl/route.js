@@ -7,14 +7,22 @@ export const dynamic = 'force-dynamic';
 const WP_AJAX_URL = 'https://admin.fsan.com/wp-admin/admin-ajax.php';
 const WP_GRAPHQL_URL = process.env.WP_GRAPHQL_URL || 'https://admin.fsan.com/graphql';
 
-// Block state-mutating & admin WordPress actions from ever being triggered via GET requests
-const BLOCKED_GET_ACTIONS = new Set([
-  'dno_log_user_entry',
-  'dno_join_league',
-  'dno_update_sleeper',
-  'dno_deactivate_profile',
-  'dno_admin_save_site_content',
+// Strict allowlist of read-only WordPress AJAX actions permitted via GET
+const ALLOWED_GET_ACTIONS = new Set([
+  'dno_get_leaderboard_data',
+  'dno_get_user_details',
+  'dno_get_weekly_data',
+  'dno_get_charity_total',
+  'dno_get_site_content',
+  'dno_get_user_data',
 ]);
+
+// Strict ID validator (Sleeper IDs, WP user IDs, event IDs) to prevent SSRF path manipulation
+const SAFE_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function isSafeId(val) {
+  return typeof val === 'string' && SAFE_ID_PATTERN.test(val);
+}
 
 function isSessionAdmin(session) {
   return (
@@ -36,7 +44,7 @@ export async function GET(request) {
         t: String(Date.now()),
       });
 
-      if (session?.user?.id) {
+      if (session?.user?.id && isSafeId(String(session.user.id))) {
         wpParams.set('user_id', String(session.user.id));
         if (wpWebhookSecret) {
           wpParams.set('secret', wpWebhookSecret);
@@ -70,9 +78,11 @@ export async function GET(request) {
 
       const liveLeagues = await Promise.all(
         sanitizedLeagues.map(async (league) => {
+          const safeLeagueId = String(league.id || '');
+          if (!isSafeId(safeLeagueId)) return league;
           try {
             const slpRes = await fetch(
-              `https://api.sleeper.app/v1/league/${encodeURIComponent(league.id)}/rosters?t=${Date.now()}`,
+              `https://api.sleeper.app/v1/league/${safeLeagueId}/rosters?t=${Date.now()}`,
               { cache: 'no-store' }
             );
             if (slpRes.ok) {
@@ -80,7 +90,7 @@ export async function GET(request) {
               league.filled_spots = rosters.filter((r) => r.owner_id && r.owner_id !== '').length;
             }
           } catch (e) {
-            console.warn(`Could not sync live roster count for ${league.id}`);
+            console.warn(`Could not sync live roster count for ${safeLeagueId}`);
           }
           return league;
         })
@@ -104,17 +114,43 @@ export async function GET(request) {
       });
     }
 
-    const action = searchParams.get('action');
-    if (!action) {
-      return NextResponse.json({ success: false, message: 'Action or type required' }, { status: 400 });
+    const action = searchParams.get('action') || '';
+    if (!ALLOWED_GET_ACTIONS.has(action)) {
+      return NextResponse.json({ success: false, message: 'Invalid or unsupported GET action.' }, { status: 400 });
     }
 
-    if (BLOCKED_GET_ACTIONS.has(action) || action.startsWith('dno_admin_')) {
-      return NextResponse.json({ success: false, message: 'Method not allowed for this action' }, { status: 405 });
+    // Build a strictly allowlisted query string instead of forwarding arbitrary user parameters
+    const safeWpParams = new URLSearchParams({
+      action,
+      t: String(Date.now()),
+    });
+
+    const userIdParam = searchParams.get('user_id');
+    if (userIdParam) {
+      if (!isSafeId(userIdParam)) {
+        return NextResponse.json({ success: false, message: 'Invalid user_id.' }, { status: 400 });
+      }
+      safeWpParams.set('user_id', userIdParam);
     }
 
-    const wpUrl = `${WP_AJAX_URL}?${searchParams.toString()}`;
-    const res = await fetch(wpUrl, { cache: 'no-store' });
+    const leagueIdParam = searchParams.get('league_id');
+    if (leagueIdParam) {
+      if (!isSafeId(leagueIdParam)) {
+        return NextResponse.json({ success: false, message: 'Invalid league_id.' }, { status: 400 });
+      }
+      safeWpParams.set('league_id', leagueIdParam);
+    }
+
+    const weekParam = searchParams.get('week');
+    if (weekParam) {
+      const weekNum = parseInt(weekParam, 10);
+      if (!Number.isInteger(weekNum) || weekNum < 1 || weekNum > 18) {
+        return NextResponse.json({ success: false, message: 'Invalid week.' }, { status: 400 });
+      }
+      safeWpParams.set('week', String(weekNum));
+    }
+
+    const res = await fetch(`${WP_AJAX_URL}?${safeWpParams.toString()}`, { cache: 'no-store' });
     const data = await res.json();
     return NextResponse.json(data);
   } catch (error) {
@@ -133,7 +169,7 @@ export async function POST(request) {
     if (contentType.includes('application/json')) {
       jsonBody = await request.json();
 
-      // 🛡️ PRE-LOGIN ACTION: DNO Legacy Drafter 30-Day Auto-Trial Check
+      // PRE-LOGIN ACTION: DNO Legacy Drafter 30-Day Auto-Trial Check
       if (jsonBody?.action === 'claim-legacy-trial') {
         if (!wpWebhookSecret) {
           console.error('Missing WP_WEBHOOK_SECRET environment variable for claim-legacy-trial.');
@@ -190,8 +226,8 @@ export async function POST(request) {
     if (jsonBody !== null) {
       const requestedAction = String(jsonBody.action || url.searchParams.get('action') || '');
 
-      // 🔐 DOUBLE-LOCKED ADMIN ACTIONS (Requires NextAuth Admin Role + Server Secret + WP DB Role Check)
-      if (requestedAction.startsWith('dno_admin_')) {
+      // DOUBLE-LOCKED ADMIN ACTIONS
+      if (requestedAction === 'dno_admin_save_site_content' || requestedAction === 'dno_admin_manage_attendees') {
         if (!isSessionAdmin(session)) {
           return NextResponse.json(
             { success: false, message: 'Forbidden: WordPress Administrator access required.' },
@@ -215,7 +251,7 @@ export async function POST(request) {
         };
 
         const wpAdminRes = await fetch(
-          `${WP_AJAX_URL}?action=${encodeURIComponent(requestedAction)}`,
+          `${WP_AJAX_URL}?action=${requestedAction}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -239,8 +275,8 @@ export async function POST(request) {
         }
 
         const leagueId = String(jsonBody.leagueId || jsonBody.league_id || '').trim();
-        if (!leagueId) {
-          return NextResponse.json({ success: false, message: 'League ID is required.' }, { status: 400 });
+        if (!isSafeId(leagueId)) {
+          return NextResponse.json({ success: false, message: 'Valid League ID is required.' }, { status: 400 });
         }
 
         const wpParams = new URLSearchParams({
@@ -299,7 +335,7 @@ export async function POST(request) {
         const totalSpots = Number(targetedLeague.total_spots || 12);
         try {
           const slpRes = await fetch(
-            `https://api.sleeper.app/v1/league/${encodeURIComponent(leagueId)}/rosters?t=${Date.now()}`,
+            `https://api.sleeper.app/v1/league/${leagueId}/rosters?t=${Date.now()}`,
             { cache: 'no-store' }
           );
           if (slpRes.ok) {

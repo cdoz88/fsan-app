@@ -16,6 +16,8 @@ import PurchaseModal from '../../../components/dno/dashboard/PurchaseModal';
 import StatsModal from '../../../components/dno/dashboard/StatsModal';
 import DashboardHero from '../../../components/dno/dashboard/DashboardHero';
 
+const VALID_DASHBOARD_TABS = new Set(['my-leagues', 'share', 'perks', 'account', 'admin']);
+
 function isCleanDnoHost() {
   if (typeof window === 'undefined') return false;
   return window.location.hostname.toLowerCase().includes('draftnightout.com');
@@ -29,10 +31,35 @@ function getDnoDashboardUrl(tab) {
   if (typeof window === 'undefined') return '/dno/dashboard';
   const basePath = isCleanDnoHost() ? '/dashboard' : '/dno/dashboard';
   const url = new URL(basePath, window.location.origin);
-  if (tab) {
+  if (tab && VALID_DASHBOARD_TABS.has(tab)) {
     url.searchParams.set('tab', tab);
   }
   return url.toString();
+}
+
+/**
+ * Validates external or relative URLs before storing/passing into href attributes
+ * to block javascript: or protocol-relative // open-redirect injection.
+ */
+function sanitizeSafeHref(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
 }
 
 function DashboardContent() {
@@ -45,7 +72,9 @@ function DashboardContent() {
     Array.isArray(session?.user?.roles) &&
     session.user.roles.some((r) => String(r).toLowerCase() === 'administrator');
 
-  const initialTab = searchParams.get('tab') || 'my-leagues';
+  const rawInitialTab = searchParams.get('tab');
+  const initialTab =
+    rawInitialTab && VALID_DASHBOARD_TABS.has(rawInitialTab) ? rawInitialTab : 'my-leagues';
   const [activeTab, setActiveTab] = useState(initialTab);
   
   const [ticketCount, setTicketCount] = useState(0);
@@ -86,12 +115,13 @@ function DashboardContent() {
   useEffect(() => {
     const checkoutStatus = searchParams.get('checkout');
     if (checkoutStatus && typeof window !== 'undefined') {
-      const tabParam = searchParams.get('tab') || activeTab;
+      const tabParam = searchParams.get('tab');
+      const safeTab = tabParam && VALID_DASHBOARD_TABS.has(tabParam) ? tabParam : activeTab;
       const leagueIdParam = searchParams.get('leagueId');
 
       const nextParams = new URLSearchParams();
-      nextParams.set('tab', tabParam);
-      if (leagueIdParam) {
+      nextParams.set('tab', safeTab);
+      if (leagueIdParam && /^[a-zA-Z0-9_-]{1,64}$/.test(leagueIdParam)) {
         nextParams.set('leagueId', leagueIdParam);
       }
 
@@ -117,7 +147,8 @@ function DashboardContent() {
       const json = await res.json();
       let guideNodes = json?.data?.guideByLocation?.nodes || json?.data?.guideBySlug?.menuItems?.nodes;
       if (guideNodes && guideNodes.length > 0) {
-        setRookieGuideUrl(guideNodes[0].url || guideNodes[0].path || guideNodes[0].uri);
+        const rawCandidate = guideNodes[0].url || guideNodes[0].path || guideNodes[0].uri;
+        setRookieGuideUrl(sanitizeSafeHref(rawCandidate));
       }
     } catch (err) {
       console.warn("Could not fetch Rookie Draft Guide URL:", err);
@@ -147,20 +178,22 @@ function DashboardContent() {
     }
   }, [session]);
 
-  // Sync tab from URL and block non-admins from accessing ?tab=admin
+  // Sync tab from URL (allowlisted) and block non-admins from accessing ?tab=admin
   useEffect(() => {
     const tabFromUrl = searchParams.get('tab');
+    if (!tabFromUrl || !VALID_DASHBOARD_TABS.has(tabFromUrl)) {
+      return;
+    }
     if (tabFromUrl === 'admin' && status === 'authenticated' && !isWordPressAdmin) {
       setActiveTab('my-leagues');
       router.replace('?tab=my-leagues', { scroll: false });
       return;
     }
-    if (tabFromUrl) {
-      setActiveTab(tabFromUrl);
-    }
+    setActiveTab(tabFromUrl);
   }, [searchParams, status, isWordPressAdmin, router]);
 
   const handleTabClick = (tabId) => {
+    if (!VALID_DASHBOARD_TABS.has(tabId)) return;
     if (tabId === 'admin' && !isWordPressAdmin) return;
     setActiveTab(tabId);
     router.push(`?tab=${encodeURIComponent(tabId)}`, { scroll: false });
