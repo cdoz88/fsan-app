@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import Link from 'next/link';
 import { useSession } from 'next-auth/react';
 import { useSearchParams, useRouter } from 'next/navigation';
@@ -67,6 +67,12 @@ function DashboardContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
 
+  // Stable primitive User ID so NextAuth's window-focus session refreshes
+  // do not re-trigger data fetches or unmount active tabs/forms.
+  const currentUserId = session?.user?.id ? String(session.user.id) : null;
+  const loadedUserIdRef = useRef(null);
+  const hydratedCacheUserIdRef = useRef(null);
+
   // Check if the authenticated user holds the WordPress Administrator role
   const isWordPressAdmin =
     Array.isArray(session?.user?.roles) &&
@@ -76,11 +82,13 @@ function DashboardContent() {
   const initialTab =
     rawInitialTab && VALID_DASHBOARD_TABS.has(rawInitialTab) ? rawInitialTab : 'my-leagues';
   const [activeTab, setActiveTab] = useState(initialTab);
-  
+  const [hasOpenedAdmin, setHasOpenedAdmin] = useState(initialTab === 'admin');
+  const [hasBootstrapped, setHasBootstrapped] = useState(false);
+
   const [ticketCount, setTicketCount] = useState(0);
   const [userJoinedCount, setUserJoinedCount] = useState(0);
   const [isLegacyDrafter, setIsLegacyDrafter] = useState(false);
-  
+
   const [myLeagues, setMyLeagues] = useState([]);
   const [liveLeaderboard, setLiveLeaderboard] = useState({ teams: [] });
   const [isLoading, setIsLoading] = useState(true);
@@ -103,8 +111,8 @@ function DashboardContent() {
   const [isPortalLoading, setIsPortalLoading] = useState(false);
 
   const [sleeperInput, setSleeperInput] = useState('');
-  const [livePreviewUser, setLivePreviewUser] = useState(null); 
-  const [syncedSleeperUser, setSyncedSleeperUser] = useState(null); 
+  const [livePreviewUser, setLivePreviewUser] = useState(null);
+  const [syncedSleeperUser, setSyncedSleeperUser] = useState(null);
   const [isSearching, setIsSearching] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [syncError, setSyncError] = useState('');
@@ -114,6 +122,11 @@ function DashboardContent() {
 
   useEffect(() => {
     const checkoutStatus = searchParams.get('checkout');
+    const posEventParam = searchParams.get('posEvent');
+
+    // Let AdminTab handle ?posEvent=...&checkout=... cleanup after reading Door Raffle POS results
+    if (posEventParam) return;
+
     if (checkoutStatus && typeof window !== 'undefined') {
       const tabParam = searchParams.get('tab');
       const safeTab = tabParam && VALID_DASHBOARD_TABS.has(tabParam) ? tabParam : activeTab;
@@ -136,22 +149,25 @@ function DashboardContent() {
       const res = await fetch(`https://admin.fsan.com/graphql`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: `
+        body: JSON.stringify({
+          query: `
           query GetRookieGuide {
             guideByLocation: menuItems(where: {location: ROOKIE_GUIDE}) { nodes { url path uri } }
             guideBySlug: menu(id: "rookie-guide", idType: SLUG) { menuItems { nodes { url path uri } } }
           }
-        `}),
-        cache: 'no-store'
+        `,
+        }),
+        cache: 'no-store',
       });
       const json = await res.json();
-      let guideNodes = json?.data?.guideByLocation?.nodes || json?.data?.guideBySlug?.menuItems?.nodes;
+      let guideNodes =
+        json?.data?.guideByLocation?.nodes || json?.data?.guideBySlug?.menuItems?.nodes;
       if (guideNodes && guideNodes.length > 0) {
         const rawCandidate = guideNodes[0].url || guideNodes[0].path || guideNodes[0].uri;
         setRookieGuideUrl(sanitizeSafeHref(rawCandidate));
       }
     } catch (err) {
-      console.warn("Could not fetch Rookie Draft Guide URL:", err);
+      console.warn('Could not fetch Rookie Draft Guide URL:', err);
     } finally {
       setGuideLoading(false);
     }
@@ -161,9 +177,11 @@ function DashboardContent() {
     fetchRookieGuide();
   }, [fetchRookieGuide]);
 
+  // Read cached Sleeper user only once per authenticated userId (ignores window-focus session refreshes)
   useEffect(() => {
-    if (session?.user?.id) {
-      const cached = localStorage.getItem(getDnoStorageKey(session.user.id));
+    if (currentUserId && hydratedCacheUserIdRef.current !== currentUserId) {
+      hydratedCacheUserIdRef.current = currentUserId;
+      const cached = localStorage.getItem(getDnoStorageKey(currentUserId));
       if (cached) {
         try {
           const parsed = JSON.parse(cached);
@@ -172,11 +190,11 @@ function DashboardContent() {
             setSleeperInput(parsed.sleeper_username || parsed.displayName || '');
           }
         } catch (e) {
-          console.warn("Failed reading cached DNO Sleeper user:", e);
+          console.warn('Failed reading cached DNO Sleeper user:', e);
         }
       }
     }
-  }, [session]);
+  }, [currentUserId]);
 
   // Sync tab from URL (allowlisted) and block non-admins from accessing ?tab=admin
   useEffect(() => {
@@ -184,10 +202,15 @@ function DashboardContent() {
     if (!tabFromUrl || !VALID_DASHBOARD_TABS.has(tabFromUrl)) {
       return;
     }
-    if (tabFromUrl === 'admin' && status === 'authenticated' && !isWordPressAdmin) {
-      setActiveTab('my-leagues');
-      router.replace('?tab=my-leagues', { scroll: false });
-      return;
+    if (tabFromUrl === 'admin') {
+      if (status === 'authenticated' && !isWordPressAdmin) {
+        setActiveTab('my-leagues');
+        router.replace('?tab=my-leagues', { scroll: false });
+        return;
+      }
+      if (isWordPressAdmin) {
+        setHasOpenedAdmin(true);
+      }
     }
     setActiveTab(tabFromUrl);
   }, [searchParams, status, isWordPressAdmin, router]);
@@ -195,228 +218,293 @@ function DashboardContent() {
   const handleTabClick = (tabId) => {
     if (!VALID_DASHBOARD_TABS.has(tabId)) return;
     if (tabId === 'admin' && !isWordPressAdmin) return;
+    if (tabId === 'admin') {
+      setHasOpenedAdmin(true);
+    }
     setActiveTab(tabId);
     router.push(`?tab=${encodeURIComponent(tabId)}`, { scroll: false });
   };
 
-  const hydrateSleeperUser = async (identifier) => {
-    try {
-      const slpRes = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(identifier)}`);
-      if (slpRes.ok) {
-        const slpData = await slpRes.json();
-        const userObj = {
-          sleeper_id: slpData.user_id,
-          sleeper_username: slpData.username || slpData.display_name,
-          displayName: slpData.display_name,
-          avatar: slpData.avatar
-        };
-        setSyncedSleeperUser(userObj);
-        setSleeperInput(userObj.sleeper_username);
-        if (session?.user?.id) {
-          localStorage.setItem(getDnoStorageKey(session.user.id), JSON.stringify(userObj));
+  const hydrateSleeperUser = useCallback(
+    async (identifier) => {
+      try {
+        const slpRes = await fetch(
+          `https://api.sleeper.app/v1/user/${encodeURIComponent(identifier)}`
+        );
+        if (slpRes.ok) {
+          const slpData = await slpRes.json();
+          const userObj = {
+            sleeper_id: slpData.user_id,
+            sleeper_username: slpData.username || slpData.display_name,
+            displayName: slpData.display_name,
+            avatar: slpData.avatar,
+          };
+          setSyncedSleeperUser((prev) => {
+            if (
+              prev &&
+              prev.sleeper_id === userObj.sleeper_id &&
+              prev.sleeper_username === userObj.sleeper_username &&
+              prev.avatar === userObj.avatar
+            ) {
+              return prev;
+            }
+            return userObj;
+          });
+          setSleeperInput(userObj.sleeper_username);
+          if (currentUserId) {
+            localStorage.setItem(getDnoStorageKey(currentUserId), JSON.stringify(userObj));
+          }
+          return userObj;
         }
-        return userObj;
+      } catch (e) {
+        console.warn('Could not hydrate Sleeper details:', e);
       }
-    } catch (e) {
-      console.warn("Could not hydrate Sleeper details:", e);
-    }
-    return null;
-  };
+      return null;
+    },
+    [currentUserId]
+  );
 
-  const fetchMyDnoLeagues = useCallback(async (targetUser) => {
-    const sleeperIdentifier = targetUser?.sleeper_id || targetUser?.user_id || targetUser?.sleeper_username;
-    if (!sleeperIdentifier) {
-      setMyLeagues([]);
-      return;
-    }
-
-    setLoadingLeagues(true);
-    try {
-      let userId = targetUser?.sleeper_id || targetUser?.user_id;
-      if (!userId) {
-        const uRes = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperIdentifier)}`);
-        if (uRes.ok) {
-          const uData = await uRes.json();
-          userId = uData.user_id;
-        }
-      }
-
-      if (!userId) {
+  const fetchMyDnoLeagues = useCallback(
+    async (targetUser) => {
+      const sleeperIdentifier =
+        targetUser?.sleeper_id || targetUser?.user_id || targetUser?.sleeper_username;
+      if (!sleeperIdentifier) {
         setMyLeagues([]);
-        setLoadingLeagues(false);
         return;
       }
 
-      const userIdParam = session?.user?.id ? `&user_id=${encodeURIComponent(session.user.id)}` : '';
-      const pRes = await fetch(`/api/scl?type=dno_pool${userIdParam}&t=${Date.now()}`, { cache: 'no-store' });
-      
-      let validDnoLeagueIds = new Set();
-      let wpJoinedIds = new Set();
-      let poolMap = {};
-      
-      if (pRes.ok) {
-        const pData = await pRes.json();
-        const publicLeagues = pData.leagues || [];
-        const joinedDetails = pData.joined_leagues_details || [];
-
-        publicLeagues.forEach(l => {
-          validDnoLeagueIds.add(String(l.id));
-          poolMap[String(l.id)] = l;
-        });
-
-        joinedDetails.forEach(l => {
-          validDnoLeagueIds.add(String(l.id));
-          poolMap[String(l.id)] = {
-            ...(poolMap[String(l.id)] || {}),
-            ...l,
-          };
-        });
-        
-        if (pData.joined_leagues && Array.isArray(pData.joined_leagues)) {
-          pData.joined_leagues.forEach(id => wpJoinedIds.add(String(id)));
-        }
-      }
-
-      const slpLeaguesRes = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(userId)}/leagues/nfl/2026?t=${Date.now()}`, { cache: 'no-store' });
-      let slpLeagues = [];
-      if (slpLeaguesRes.ok) {
-         slpLeagues = await slpLeaguesRes.json();
-      }
-
-      const mergedLeaguesMap = new Map();
-
-      slpLeagues.forEach(l => {
-        const inPool = poolMap[String(l.league_id)];
-        const hasDnoName = l.name && (l.name.toUpperCase().includes('DNO') || l.name.toUpperCase().includes('DRAFT NIGHT OUT'));
-        
-        if (validDnoLeagueIds.has(String(l.league_id)) || hasDnoName) {
-          mergedLeaguesMap.set(String(l.league_id), {
-            id: l.league_id,
-            sleeper_id: l.league_id,
-            name: l.name,
-            total_spots: l.total_rosters || inPool?.total_spots || 12,
-            filled_spots: inPool?.filled_spots || l.total_rosters || 12,
-            avatar: l.avatar,
-            pending_join: false,
-            invite_link: inPool?.invite_link || inPool?.inviteLink || inPool?.sleeper_invite_link || inPool?.invite
-          });
-        }
-      });
-
-      const cacheCheckPromises = [];
-      wpJoinedIds.forEach(id => {
-         if (!mergedLeaguesMap.has(id) && poolMap[id]) {
-            cacheCheckPromises.push(
-               fetch(`https://api.sleeper.app/v1/league/${encodeURIComponent(id)}/users`)
-               .then(res => res.json())
-               .then(users => {
-                  if (Array.isArray(users)) {
-                     const isStillInLeague = users.some(u => String(u.user_id) === String(userId));
-                     const poolLeague = poolMap[id];
-                     
-                     if (isStillInLeague) {
-                        mergedLeaguesMap.set(id, {
-                           id: poolLeague.id,
-                           sleeper_id: poolLeague.id,
-                           name: poolLeague.name,
-                           total_spots: poolLeague.total_spots || 12,
-                           filled_spots: poolLeague.filled_spots || 1,
-                           avatar: null,
-                           pending_join: false,
-                           invite_link: poolLeague.invite_link || poolLeague.inviteLink || poolLeague.sleeper_invite_link || poolLeague.invite
-                        });
-                     } else {
-                        mergedLeaguesMap.set(id, {
-                           id: poolLeague.id,
-                           sleeper_id: poolLeague.id,
-                           name: poolLeague.name,
-                           total_spots: poolLeague.total_spots || 12,
-                           filled_spots: poolLeague.filled_spots || 0,
-                           avatar: null,
-                           pending_join: true,
-                           invite_link: poolLeague.invite_link || poolLeague.inviteLink || poolLeague.sleeper_invite_link || poolLeague.invite
-                        });
-                     }
-                  }
-               }).catch(e => console.warn("Cache check failed for", id))
-            );
-         }
-      });
-
-      if (cacheCheckPromises.length > 0) {
-         await Promise.all(cacheCheckPromises);
-      }
-
-      setMyLeagues(Array.from(mergedLeaguesMap.values()));
-    } catch (err) {
-      console.warn("Failed fetching My Leagues from Sleeper:", err);
-      setMyLeagues([]);
-    } finally {
-      setLoadingLeagues(false);
-    }
-  }, [session]);
-
-  const loadAccountData = useCallback(async () => {
-    if (!session?.user?.id) return;
-    
-    setIsLoading(true);
-    try {
-      let dnoSleeperId = null;
-
+      setLoadingLeagues(true);
       try {
-        const uRes = await fetch(`/api/scl?action=dno_get_user_data&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`, { cache: 'no-store' });
-        if (uRes.ok) {
-          const uDataRaw = await uRes.json();
-          const uData = uDataRaw.data || uDataRaw;
-          dnoSleeperId = uData.dno_sleeper_id || uData.dno_sleeper_user_id || uData.sleeper_id || null;
-          
-          setIsLegacyDrafter(uData.is_legacy || false);
-
-          if (dnoSleeperId) {
-            await hydrateSleeperUser(dnoSleeperId);
+        let slpUserId = targetUser?.sleeper_id || targetUser?.user_id;
+        if (!slpUserId) {
+          const uRes = await fetch(
+            `https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperIdentifier)}`
+          );
+          if (uRes.ok) {
+            const uData = await uRes.json();
+            slpUserId = uData.user_id;
           }
         }
-      } catch (e) {
-        console.warn("DNO User data fetch warning", e);
+
+        if (!slpUserId) {
+          setMyLeagues([]);
+          setLoadingLeagues(false);
+          return;
+        }
+
+        const userIdParam = currentUserId ? `&user_id=${encodeURIComponent(currentUserId)}` : '';
+        const pRes = await fetch(`/api/scl?type=dno_pool${userIdParam}&t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+
+        let validDnoLeagueIds = new Set();
+        let wpJoinedIds = new Set();
+        let poolMap = {};
+
+        if (pRes.ok) {
+          const pData = await pRes.json();
+          const publicLeagues = pData.leagues || [];
+          const joinedDetails = pData.joined_leagues_details || [];
+
+          publicLeagues.forEach((l) => {
+            validDnoLeagueIds.add(String(l.id));
+            poolMap[String(l.id)] = l;
+          });
+
+          joinedDetails.forEach((l) => {
+            validDnoLeagueIds.add(String(l.id));
+            poolMap[String(l.id)] = {
+              ...(poolMap[String(l.id)] || {}),
+              ...l,
+            };
+          });
+
+          if (pData.joined_leagues && Array.isArray(pData.joined_leagues)) {
+            pData.joined_leagues.forEach((id) => wpJoinedIds.add(String(id)));
+          }
+        }
+
+        const slpLeaguesRes = await fetch(
+          `https://api.sleeper.app/v1/user/${encodeURIComponent(slpUserId)}/leagues/nfl/2026?t=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+        let slpLeagues = [];
+        if (slpLeaguesRes.ok) {
+          slpLeagues = await slpLeaguesRes.json();
+        }
+
+        const mergedLeaguesMap = new Map();
+
+        slpLeagues.forEach((l) => {
+          const inPool = poolMap[String(l.league_id)];
+          const hasDnoName =
+            l.name &&
+            (l.name.toUpperCase().includes('DNO') ||
+              l.name.toUpperCase().includes('DRAFT NIGHT OUT'));
+
+          if (validDnoLeagueIds.has(String(l.league_id)) || hasDnoName) {
+            mergedLeaguesMap.set(String(l.league_id), {
+              id: l.league_id,
+              sleeper_id: l.league_id,
+              name: l.name,
+              total_spots: l.total_rosters || inPool?.total_spots || 12,
+              filled_spots: inPool?.filled_spots || l.total_rosters || 12,
+              avatar: l.avatar,
+              pending_join: false,
+              invite_link:
+                inPool?.invite_link ||
+                inPool?.inviteLink ||
+                inPool?.sleeper_invite_link ||
+                inPool?.invite,
+            });
+          }
+        });
+
+        const cacheCheckPromises = [];
+        wpJoinedIds.forEach((id) => {
+          if (!mergedLeaguesMap.has(id) && poolMap[id]) {
+            cacheCheckPromises.push(
+              fetch(`https://api.sleeper.app/v1/league/${encodeURIComponent(id)}/users`)
+                .then((res) => res.json())
+                .then((users) => {
+                  if (Array.isArray(users)) {
+                    const isStillInLeague = users.some(
+                      (u) => String(u.user_id) === String(slpUserId)
+                    );
+                    const poolLeague = poolMap[id];
+
+                    if (isStillInLeague) {
+                      mergedLeaguesMap.set(id, {
+                        id: poolLeague.id,
+                        sleeper_id: poolLeague.id,
+                        name: poolLeague.name,
+                        total_spots: poolLeague.total_spots || 12,
+                        filled_spots: poolLeague.filled_spots || 1,
+                        avatar: null,
+                        pending_join: false,
+                        invite_link:
+                          poolLeague.invite_link ||
+                          poolLeague.inviteLink ||
+                          poolLeague.sleeper_invite_link ||
+                          poolLeague.invite,
+                      });
+                    } else {
+                      mergedLeaguesMap.set(id, {
+                        id: poolLeague.id,
+                        sleeper_id: poolLeague.id,
+                        name: poolLeague.name,
+                        total_spots: poolLeague.total_spots || 12,
+                        filled_spots: poolLeague.filled_spots || 0,
+                        avatar: null,
+                        pending_join: true,
+                        invite_link:
+                          poolLeague.invite_link ||
+                          poolLeague.inviteLink ||
+                          poolLeague.sleeper_invite_link ||
+                          poolLeague.invite,
+                      });
+                    }
+                  }
+                })
+                .catch(() => console.warn('Cache check failed for', id))
+            );
+          }
+        });
+
+        if (cacheCheckPromises.length > 0) {
+          await Promise.all(cacheCheckPromises);
+        }
+
+        setMyLeagues(Array.from(mergedLeaguesMap.values()));
+      } catch (err) {
+        console.warn('Failed fetching My Leagues from Sleeper:', err);
+        setMyLeagues([]);
+      } finally {
+        setLoadingLeagues(false);
+      }
+    },
+    [currentUserId]
+  );
+
+  const loadAccountData = useCallback(
+    async ({ showFullPageSpinner = false } = {}) => {
+      if (!currentUserId) return;
+
+      if (showFullPageSpinner) {
+        setIsLoading(true);
       }
 
       try {
-        const poolRes = await fetch(`/api/scl?type=dno_pool&user_id=${encodeURIComponent(session.user.id)}&t=${Date.now()}`, { cache: 'no-store' });
-        if (poolRes.ok) {
-          const poolData = await poolRes.json();
-          const allotted = poolData.allotted_entries !== undefined ? poolData.allotted_entries : 0;
-          const joined = poolData.user_joined_count || 0;
-          setTicketCount(Math.max(0, allotted - joined));
-          setUserJoinedCount(joined);
+        let dnoSleeperId = null;
+
+        try {
+          const uRes = await fetch(
+            `/api/scl?action=dno_get_user_data&user_id=${encodeURIComponent(currentUserId)}&t=${Date.now()}`,
+            { cache: 'no-store' }
+          );
+          if (uRes.ok) {
+            const uDataRaw = await uRes.json();
+            const uData = uDataRaw.data || uDataRaw;
+            dnoSleeperId =
+              uData.dno_sleeper_id || uData.dno_sleeper_user_id || uData.sleeper_id || null;
+
+            setIsLegacyDrafter(uData.is_legacy || false);
+
+            if (dnoSleeperId) {
+              await hydrateSleeperUser(dnoSleeperId);
+            }
+          }
+        } catch (e) {
+          console.warn('DNO User data fetch warning', e);
         }
-      } catch (e) {
-        console.warn("DNO Ticket fetch warning", e);
-      }
 
-      try {
-        const lbRes = await fetch(`/api/scl?action=dno_get_leaderboard_data&t=${Date.now()}`);
-        const lbJson = await lbRes.json();
-        if (lbJson.success && lbJson.data) {
-          setLiveLeaderboard(lbJson.data);
+        try {
+          const poolRes = await fetch(
+            `/api/scl?type=dno_pool&user_id=${encodeURIComponent(currentUserId)}&t=${Date.now()}`,
+            { cache: 'no-store' }
+          );
+          if (poolRes.ok) {
+            const poolData = await poolRes.json();
+            const allotted =
+              poolData.allotted_entries !== undefined ? poolData.allotted_entries : 0;
+            const joined = poolData.user_joined_count || 0;
+            setTicketCount(Math.max(0, allotted - joined));
+            setUserJoinedCount(joined);
+          }
+        } catch (e) {
+          console.warn('DNO Ticket fetch warning', e);
         }
-      } catch (e) {
-        console.warn("Failed to load global leaderboard data:", e);
+
+        try {
+          const lbRes = await fetch(`/api/scl?action=dno_get_leaderboard_data&t=${Date.now()}`);
+          const lbJson = await lbRes.json();
+          if (lbJson.success && lbJson.data) {
+            setLiveLeaderboard(lbJson.data);
+          }
+        } catch (e) {
+          console.warn('Failed to load global leaderboard data:', e);
+        }
+      } catch (err) {
+        console.error('Failed loading account data', err);
+      } finally {
+        setIsLoading(false);
+        setHasBootstrapped(true);
       }
+    },
+    [currentUserId, hydrateSleeperUser]
+  );
 
-    } catch (err) {
-      console.error("Failed loading account data", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [session]);
-
+  // Only run initial boot load ONCE per authenticated userId; never unmount on window focus
   useEffect(() => {
-    if (status === 'authenticated') {
-      loadAccountData();
+    if (status === 'authenticated' && currentUserId) {
+      if (loadedUserIdRef.current !== currentUserId) {
+        loadedUserIdRef.current = currentUserId;
+        loadAccountData({ showFullPageSpinner: !hasBootstrapped });
+      }
     } else if (status === 'unauthenticated') {
       window.location.href = getDnoLobbyPath();
     }
-  }, [status, loadAccountData]);
+  }, [status, currentUserId, hasBootstrapped, loadAccountData]);
 
   useEffect(() => {
     if (syncedSleeperUser) {
@@ -438,21 +526,23 @@ function DashboardContent() {
 
     const delayDebounceFn = setTimeout(async () => {
       try {
-        const res = await fetch(`https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperInput.trim())}`);
-        if (!res.ok) throw new Error("Sleeper account not found");
+        const res = await fetch(
+          `https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperInput.trim())}`
+        );
+        if (!res.ok) throw new Error('Sleeper account not found');
         const data = await res.json();
-        
-        if (!data || !data.user_id) throw new Error("Sleeper account not found");
+
+        if (!data || !data.user_id) throw new Error('Sleeper account not found');
 
         setLivePreviewUser({
           user_id: data.user_id,
           username: data.username || data.display_name,
           displayName: data.display_name,
-          avatar: data.avatar
+          avatar: data.avatar,
         });
-      } catch (err) {
+      } catch {
         setLivePreviewUser(null);
-        setSyncError("Username not found on Sleeper");
+        setSyncError('Username not found on Sleeper');
       } finally {
         setIsSearching(false);
       }
@@ -462,7 +552,7 @@ function DashboardContent() {
   }, [sleeperInput, syncedSleeperUser, isEditingSync]);
 
   const handleConfirmSync = async (userToSync) => {
-    if (!userToSync || !session?.user?.id) return;
+    if (!userToSync || !currentUserId) return;
     setIsSaving(true);
     setSyncError('');
 
@@ -476,31 +566,31 @@ function DashboardContent() {
         body: JSON.stringify({
           action: 'dno_update_sleeper',
           dno_sleeper_id: sleeperIdToSave,
-          dno_sleeper_username: sleeperUsernameToSave
-        })
+          dno_sleeper_username: sleeperUsernameToSave,
+        }),
       });
 
       const saveJson = await saveRes.json();
       if (!saveRes.ok || !saveJson.success) {
-        throw new Error(saveJson?.data?.message || "Failed saving DNO Sleeper connection");
+        throw new Error(saveJson?.data?.message || 'Failed saving DNO Sleeper connection');
       }
 
       const finalUser = {
         sleeper_id: sleeperIdToSave,
         sleeper_username: sleeperUsernameToSave,
         displayName: userToSync.displayName || userToSync.display_name,
-        avatar: userToSync.avatar
+        avatar: userToSync.avatar,
       };
 
       setSyncedSleeperUser(finalUser);
-      localStorage.setItem(getDnoStorageKey(session.user.id), JSON.stringify(finalUser));
+      localStorage.setItem(getDnoStorageKey(currentUserId), JSON.stringify(finalUser));
       setLivePreviewUser(null);
       setIsEditingSync(false);
 
       fetchMyDnoLeagues(finalUser);
     } catch (err) {
-      console.warn("Server save error:", err);
-      setSyncError("Unable to save to database. Please try again.");
+      console.warn('Server save error:', err);
+      setSyncError('Unable to save to database. Please try again.');
     } finally {
       setIsSaving(false);
     }
@@ -517,7 +607,8 @@ function DashboardContent() {
         userRoles.some((r) => r === 'pro' || r === 'pro_plus' || r === 'pro-plus');
 
       const isFirstTicket = ticketCount <= 0 && userJoinedCount === 0;
-      const purchaseType = (isFirstTicket && !isExistingMember) ? 'dno_bundle' : 'dno_extra_ticket';
+      const purchaseType =
+        isFirstTicket && !isExistingMember ? 'dno_bundle' : 'dno_extra_ticket';
 
       const res = await fetch('/api/stripe/checkout', {
         method: 'POST',
@@ -527,18 +618,18 @@ function DashboardContent() {
           quantity: purchaseQuantity,
           donationAmount: donationAmount,
           isAnonymous: isAnonymous,
-          returnUrl: getDnoDashboardUrl(activeTab)
-        })
+          returnUrl: getDnoDashboardUrl(activeTab),
+        }),
       });
       const data = await res.json();
       if (data.url) {
         window.location.href = data.url;
       } else {
-        throw new Error("No checkout URL returned");
+        throw new Error('No checkout URL returned');
       }
     } catch (err) {
-      console.error("Stripe Checkout Error:", err);
-      alert("Unable to initiate checkout. Please try again.");
+      console.error('Stripe Checkout Error:', err);
+      alert('Unable to initiate checkout. Please try again.');
       setIsProcessing(false);
     }
   };
@@ -549,21 +640,21 @@ function DashboardContent() {
       const res = await fetch('/api/stripe/portal', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          userId: session.user.id, 
-          email: session.user.email, 
-          returnUrl: getDnoDashboardUrl('account')
-        })
+        body: JSON.stringify({
+          userId: session.user.id,
+          email: session.user.email,
+          returnUrl: getDnoDashboardUrl('account'),
+        }),
       });
       const data = await res.json();
       if (data.url) {
         window.location.href = data.url;
       } else {
-        alert("Billing portal is currently unavailable or you have no previous purchases.");
+        alert('Billing portal is currently unavailable or you have no previous purchases.');
       }
     } catch (err) {
-      console.error("Portal Error:", err);
-      alert("Something went wrong accessing the billing portal.");
+      console.error('Portal Error:', err);
+      alert('Something went wrong accessing the billing portal.');
     } finally {
       setIsPortalLoading(false);
     }
@@ -574,7 +665,9 @@ function DashboardContent() {
     setModalLoading(true);
     setModalData(null);
     try {
-      const res = await fetch(`/api/scl?action=dno_get_user_details&user_id=${encodeURIComponent(team.ownerId)}&league_id=${encodeURIComponent(team.leagueId)}&t=${Date.now()}`);
+      const res = await fetch(
+        `/api/scl?action=dno_get_user_details&user_id=${encodeURIComponent(team.ownerId)}&league_id=${encodeURIComponent(team.leagueId)}&t=${Date.now()}`
+      );
       const json = await res.json();
       if (json.success) setModalData(json.data);
     } catch (err) {
@@ -591,8 +684,8 @@ function DashboardContent() {
 
   const handleManualRefresh = async () => {
     setLoadingLeagues(true);
-    if (session?.user?.id) {
-      await loadAccountData();
+    if (currentUserId) {
+      await loadAccountData({ showFullPageSpinner: false });
     }
     if (syncedSleeperUser) {
       await hydrateSleeperUser(syncedSleeperUser.sleeper_id);
@@ -602,7 +695,8 @@ function DashboardContent() {
     }
   };
 
-  if (status === 'loading' || isLoading) {
+  // Show the full-page loader ONLY during the very first bootstrap, never on tab focus
+  if (!hasBootstrapped && (status === 'loading' || isLoading)) {
     return (
       <div className="min-h-screen bg-[#09090b] flex items-center justify-center">
         <Loader2 className="w-12 h-12 text-[#1b75bb] animate-spin" />
@@ -612,12 +706,14 @@ function DashboardContent() {
 
   return (
     <main className="flex-1 w-full max-w-[1400px] mx-auto px-4 md:px-8 pt-28 pb-24 z-10 relative">
-      
-      <Link 
-        href={getDnoLobbyPath()} 
+      <Link
+        href={getDnoLobbyPath()}
         className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-widest text-gray-400 hover:text-white transition-colors mb-4 group"
       >
-        <ArrowLeft size={16} className="text-[#1b75bb] group-hover:-translate-x-1 transition-transform" />
+        <ArrowLeft
+          size={16}
+          className="text-[#1b75bb] group-hover:-translate-x-1 transition-transform"
+        />
         <span>Back to Draft Lobby</span>
       </Link>
 
@@ -666,46 +762,76 @@ function DashboardContent() {
 
       {/* Navigation Tabs */}
       <div className="flex items-center gap-4 mb-8 border-b border-gray-800 pb-px overflow-x-auto scrollbar-hide">
-        <button 
+        <button
           onClick={() => handleTabClick('my-leagues')}
-          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${activeTab === 'my-leagues' ? 'text-white' : 'text-gray-500 hover:text-gray-300'}`}
+          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${
+            activeTab === 'my-leagues' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
+          }`}
         >
-          <div className="flex items-center gap-2"><Trophy size={16} /> My Leagues</div>
-          {activeTab === 'my-leagues' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>}
+          <div className="flex items-center gap-2">
+            <Trophy size={16} /> My Leagues
+          </div>
+          {activeTab === 'my-leagues' && (
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>
+          )}
         </button>
 
-        <button 
+        <button
           onClick={() => handleTabClick('share')}
-          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${activeTab === 'share' ? 'text-white' : 'text-gray-500 hover:text-gray-300'}`}
+          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${
+            activeTab === 'share' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
+          }`}
         >
-          <div className="flex items-center gap-2"><Share2 size={16} /> Share Roster</div>
-          {activeTab === 'share' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>}
+          <div className="flex items-center gap-2">
+            <Share2 size={16} /> Share Roster
+          </div>
+          {activeTab === 'share' && (
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>
+          )}
         </button>
 
-        <button 
+        <button
           onClick={() => handleTabClick('perks')}
-          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${activeTab === 'perks' ? 'text-white' : 'text-gray-500 hover:text-gray-300'}`}
+          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${
+            activeTab === 'perks' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
+          }`}
         >
-          <div className="flex items-center gap-2"><Gift size={16} /> Perks</div>
-          {activeTab === 'perks' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>}
+          <div className="flex items-center gap-2">
+            <Gift size={16} /> Perks
+          </div>
+          {activeTab === 'perks' && (
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>
+          )}
         </button>
 
-        <button 
+        <button
           onClick={() => handleTabClick('account')}
-          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${activeTab === 'account' ? 'text-white' : 'text-gray-500 hover:text-gray-300'}`}
+          className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${
+            activeTab === 'account' ? 'text-white' : 'text-gray-500 hover:text-gray-300'
+          }`}
         >
-          <div className="flex items-center gap-2"><UserCog size={16} /> Account</div>
-          {activeTab === 'account' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>}
+          <div className="flex items-center gap-2">
+            <UserCog size={16} /> Account
+          </div>
+          {activeTab === 'account' && (
+            <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-teal-400 to-[#1b75bb] rounded-t-full"></div>
+          )}
         </button>
 
         {/* WordPress Administrator Exclusive Tab */}
         {isWordPressAdmin && (
-          <button 
+          <button
             onClick={() => handleTabClick('admin')}
-            className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${activeTab === 'admin' ? 'text-[#f5a623]' : 'text-amber-500/70 hover:text-[#f5a623]'}`}
+            className={`pb-4 px-2 font-black uppercase tracking-widest text-xs transition-colors whitespace-nowrap relative ${
+              activeTab === 'admin' ? 'text-[#f5a623]' : 'text-amber-500/70 hover:text-[#f5a623]'
+            }`}
           >
-            <div className="flex items-center gap-2"><ShieldAlert size={16} /> Admin</div>
-            {activeTab === 'admin' && <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#f5a623] to-[#c30b16] rounded-t-full"></div>}
+            <div className="flex items-center gap-2">
+              <ShieldAlert size={16} /> Admin
+            </div>
+            {activeTab === 'admin' && (
+              <div className="absolute bottom-0 left-0 right-0 h-[2px] bg-gradient-to-r from-[#f5a623] to-[#c30b16] rounded-t-full"></div>
+            )}
           </button>
         )}
       </div>
@@ -724,9 +850,7 @@ function DashboardContent() {
             handleViewStats={handleViewStats}
           />
         )}
-        {activeTab === 'share' && (
-          <GraphicTab syncedSleeperUser={syncedSleeperUser} />
-        )}
+        {activeTab === 'share' && <GraphicTab syncedSleeperUser={syncedSleeperUser} />}
         {activeTab === 'perks' && (
           <PerksTab
             hasPurchasedTicket={hasPurchasedTicket}
@@ -743,11 +867,14 @@ function DashboardContent() {
             isPortalLoading={isPortalLoading}
           />
         )}
-        {activeTab === 'admin' && isWordPressAdmin && (
-          <AdminTab />
+
+        {/* Keep AdminTab mounted once opened so switching browser or dashboard tabs never loses unsaved work */}
+        {isWordPressAdmin && (hasOpenedAdmin || activeTab === 'admin') && (
+          <div className={activeTab === 'admin' ? 'block' : 'hidden'}>
+            <AdminTab />
+          </div>
         )}
       </div>
-
     </main>
   );
 }
@@ -756,11 +883,13 @@ export default function DNODashboard() {
   return (
     <div className="min-h-screen bg-[#09090b] flex flex-col font-sans selection:bg-[#1b75bb] selection:text-white relative">
       <DNOHeader onOpenAuthModal={() => {}} />
-      <Suspense fallback={
-        <div className="min-h-screen bg-[#09090b] flex items-center justify-center">
-          <Loader2 className="w-12 h-12 text-[#1b75bb] animate-spin" />
-        </div>
-      }>
+      <Suspense
+        fallback={
+          <div className="min-h-screen bg-[#09090b] flex items-center justify-center">
+            <Loader2 className="w-12 h-12 text-[#1b75bb] animate-spin" />
+          </div>
+        }
+      >
         <DashboardContent />
       </Suspense>
     </div>
