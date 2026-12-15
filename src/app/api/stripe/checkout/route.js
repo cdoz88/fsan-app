@@ -6,8 +6,6 @@ import { authOptions } from '../../auth/[...nextauth]/route';
 
 export const dynamic = 'force-dynamic';
 
-// Initialize Stripe securely using our environment variable
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const WP_AJAX_URL = 'https://admin.fsan.com/wp-admin/admin-ajax.php';
 
 // Security allowlist of trusted origins to prevent Open Redirect vulnerabilities
@@ -18,6 +16,25 @@ const ALLOWED_ORIGINS = [
   'https://www.draftnightout.com',
   ...(process.env.NODE_ENV !== 'production' ? ['http://localhost:3000'] : []),
 ];
+
+let cachedStripeClient = null;
+
+/**
+ * Lazily initializes Stripe so a missing local .env.local key returns a clean error
+ * rather than crashing module evaluation.
+ */
+function getStripeClient() {
+  const key = process.env.STRIPE_SECRET_KEY?.trim();
+  if (!key) {
+    throw new Error(
+      'Missing STRIPE_SECRET_KEY environment variable. Add STRIPE_SECRET_KEY to .env.local and restart npm run dev.'
+    );
+  }
+  if (!cachedStripeClient) {
+    cachedStripeClient = new Stripe(key);
+  }
+  return cachedStripeClient;
+}
 
 /**
  * Sanitizes plain text strings (donor display names, attendee names, charity names)
@@ -30,6 +47,15 @@ function sanitizePlainText(raw, maxLen = 60) {
     .replace(/[\u0000-\u001F\u007F]/g, '')
     .trim()
     .slice(0, maxLen);
+}
+
+/**
+ * Validates email format before passing customer_email to Stripe Checkout
+ * so malformed CSV emails never cause Stripe to reject the session.
+ */
+function isValidStripeEmail(email) {
+  if (typeof email !== 'string' || email.length > 120) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
 function resolveBaseUrl(req, isDno) {
@@ -86,6 +112,8 @@ async function fetchAuthoritativeSiteContent() {
 
 export async function POST(req) {
   try {
+    const stripe = getStripeClient();
+
     const session = await getServerSession(authOptions);
     const isAuthenticated = Boolean(session?.user?.email && session?.user?.id);
     const isWordPressAdmin =
@@ -166,7 +194,8 @@ export async function POST(req) {
     let purchaseType = 'subscription';
     let metadataTicketQty = ticketQty;
     let extraMetadata = {};
-    let overrideCustomerEmail = isAuthenticated ? session.user.email : undefined;
+    let overrideCustomerEmail =
+      isAuthenticated && isValidStripeEmail(session.user.email) ? session.user.email : undefined;
     let collectAttendeeNameField = false;
 
     if (type === 'dno_bundle') {
@@ -320,10 +349,16 @@ export async function POST(req) {
       );
 
       if (!targetEvent) {
-        return NextResponse.json({ error: 'Live event not found.' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Live event not found in WordPress. Make sure you clicked Save & Publish Live Events first.' },
+          { status: 404 }
+        );
       }
       if (!targetBundle) {
-        return NextResponse.json({ error: 'Raffle bundle not found.' }, { status: 404 });
+        return NextResponse.json(
+          { error: 'Raffle bundle not found in WordPress. Make sure you clicked Save Raffle Bundles first.' },
+          { status: 404 }
+        );
       }
 
       const bundleTickets = Math.max(1, parseInt(targetBundle.tickets, 10) || 1);
@@ -337,8 +372,9 @@ export async function POST(req) {
       purchaseType = 'dno_raffle_bundle';
       metadataTicketQty = 0;
 
-      overrideCustomerEmail =
-        safeAttendeeEmail && safeAttendeeEmail.includes('@') ? safeAttendeeEmail : undefined;
+      overrideCustomerEmail = isValidStripeEmail(safeAttendeeEmail)
+        ? safeAttendeeEmail
+        : undefined;
 
       line_items = [
         {
@@ -477,6 +513,10 @@ export async function POST(req) {
     return NextResponse.json({ url: stripeSession.url });
   } catch (err) {
     console.error('Stripe Checkout Error:', err);
-    return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
+    const clientErrorMessage =
+      process.env.NODE_ENV !== 'production' && err?.message
+        ? err.message
+        : 'Internal Server Error';
+    return NextResponse.json({ error: clientErrorMessage }, { status: 500 });
   }
 }

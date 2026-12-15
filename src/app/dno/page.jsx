@@ -2,7 +2,26 @@
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { useSession } from 'next-auth/react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { MonitorSmartphone, Trophy, BookOpen, Handshake, ListOrdered, HeartHandshake, Loader2, Users, Plus, Minus, X, ShoppingCart, Swords, CheckCircle2, ExternalLink, AlertCircle } from 'lucide-react';
+import {
+  MonitorSmartphone,
+  Trophy,
+  BookOpen,
+  Handshake,
+  ListOrdered,
+  HeartHandshake,
+  Loader2,
+  Users,
+  Plus,
+  Minus,
+  X,
+  ShoppingCart,
+  Swords,
+  CheckCircle2,
+  ExternalLink,
+  AlertCircle,
+  MapPin,
+  ArrowRight,
+} from 'lucide-react';
 
 // Importing DNO components
 import DNOHeader from '../../components/dno/DNOHeader';
@@ -31,8 +50,10 @@ function PublicPageContent() {
   const router = useRouter();
 
   const initialTab = searchParams.get('tab') || 'drafts';
+  const initialDraftView = searchParams.get('view') === 'live' ? 'live' : 'online';
+
   const [activeTab, setActiveTab] = useState(initialTab);
-  const [draftView, setDraftView] = useState('online');
+  const [draftView, setDraftView] = useState(initialDraftView);
   const [showAuthModal, setShowAuthModal] = useState(null); // 'login' or 'register'
   const [checkoutBanner, setCheckoutBanner] = useState(null);
 
@@ -54,11 +75,16 @@ function PublicPageContent() {
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
 
-  // Sync tab state & handle ?checkout=success/canceled returns (e.g., from Live Event tickets or Charity donations)
+  // Sync tab/view state & handle ?checkout=success/canceled returns
   useEffect(() => {
     const tabFromUrl = searchParams.get('tab');
     if (tabFromUrl) {
       setActiveTab(tabFromUrl);
+    }
+
+    const viewFromUrl = searchParams.get('view');
+    if (viewFromUrl === 'live' || viewFromUrl === 'online') {
+      setDraftView(viewFromUrl);
     }
 
     const checkoutStatus = searchParams.get('checkout');
@@ -80,11 +106,53 @@ function PublicPageContent() {
     }
   }, [searchParams]);
 
+  // Sync draftView ('online' vs 'live') with URL query params cleanly
+  const handleDraftViewChange = (nextView) => {
+    const safeView = nextView === 'live' ? 'live' : 'online';
+    setDraftView(safeView);
+
+    const newParams = new URLSearchParams(searchParams.toString());
+    if (safeView === 'live') {
+      newParams.set('tab', 'drafts');
+      newParams.set('view', 'live');
+    } else {
+      newParams.delete('view');
+    }
+    const qs = newParams.toString();
+    const nextUrl = qs ? `?${qs}` : window.location.pathname;
+    router.replace(nextUrl, { scroll: false });
+  };
+
+  // Switch from the Online Ticket Purchase Modal directly to Live Event Tickets
+  const handleSwitchToLiveEvents = () => {
+    setShowPurchaseModal(false);
+    setPurchaseQuantity(1);
+    setDonationAmount(0);
+    setIsAnonymous(false);
+    setActiveTab('drafts');
+    setDraftView('live');
+
+    const newParams = new URLSearchParams(searchParams.toString());
+    newParams.set('tab', 'drafts');
+    newParams.set('view', 'live');
+    router.push(`?${newParams.toString()}`, { scroll: false });
+
+    setTimeout(() => {
+      const draftsContainer = document.getElementById('dno-drafts-section');
+      if (draftsContainer) {
+        draftsContainer.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 80);
+  };
+
   // Handle Tab Click, update URL, and handle specific scroll targets
   const handleTabClick = (tabId, targetElementId = null) => {
     setActiveTab(tabId);
     const newParams = new URLSearchParams(searchParams.toString());
     newParams.set('tab', tabId);
+    if (tabId !== 'drafts') {
+      newParams.delete('view');
+    }
     router.push(`?${newParams.toString()}`, { scroll: false });
     
     if (targetElementId) {
@@ -288,12 +356,39 @@ function PublicPageContent() {
               <div className="mx-auto w-12 h-12 bg-[#1b75bb]/20 text-[#1b75bb] rounded-full flex items-center justify-center mb-4">
                  <ShoppingCart size={24} />
               </div>
-              <h3 className="text-2xl font-black uppercase italic mb-2 tracking-tighter">Get Draft Tickets</h3>
+              <h3 className="text-2xl font-black uppercase italic mb-1 tracking-tighter">Get Online Draft Tickets</h3>
+              <p className="text-xs text-gray-400 mb-4">Valid for online Sleeper divisions drafted from home</p>
+
+              {/* Redirect Button to Live Event Tickets */}
+              <button
+                type="button"
+                onClick={handleSwitchToLiveEvents}
+                disabled={isProcessing}
+                className="w-full mb-3 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-500/60 rounded-xl p-3 flex items-center justify-between gap-3 text-left transition-all group"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-[#f5a623] flex items-center justify-center shrink-0">
+                    <MapPin size={18} />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="block text-[11px] font-black uppercase tracking-wider text-[#f5a623]">
+                      Attending a Live Event in Person?
+                    </span>
+                    <span className="block text-[11px] text-gray-300 font-medium">
+                      View Live Event tickets &amp; spectator passes
+                    </span>
+                  </div>
+                </div>
+                <ArrowRight
+                  size={16}
+                  className="text-[#f5a623] shrink-0 group-hover:translate-x-1 transition-transform"
+                />
+              </button>
               
-              <div className="flex flex-col gap-3 mt-4">
+              <div className="flex flex-col gap-3">
                 <div className="bg-[#111] border border-[#1b75bb]/30 p-4 rounded-xl text-left mb-2 shadow-inner">
                   <p className="text-sm text-gray-300 leading-relaxed">
-                    <strong className="text-white block mb-1">Standard Entry</strong> 
+                    <strong className="text-white block mb-1">Online Division Entry</strong> 
                     Each ticket is $22 ($4 goes directly to charity).
                   </p>
                   
@@ -565,11 +660,11 @@ function PublicPageContent() {
             })}
           </div>
 
-          <div className="max-w-5xl mx-auto">
+          <div id="dno-drafts-section" className="max-w-5xl mx-auto scroll-mt-24">
             {activeTab === 'drafts' && (
               <DraftsTab 
                 draftView={draftView} 
-                setDraftView={setDraftView} 
+                setDraftView={handleDraftViewChange} 
                 isProPlus={status === 'authenticated'} 
                 ticketsAvailable={ticketsAvailable} 
                 handlePurchaseExtraEntry={handlePurchaseExtraEntry} 

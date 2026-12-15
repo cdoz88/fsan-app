@@ -48,6 +48,25 @@ const DEFAULT_LIVE_EVENTS = [
   },
 ];
 
+/**
+ * Validates external URLs before placing them in href attributes
+ * to prevent javascript: URI injection (Rafter R-15BB5).
+ */
+function sanitizeExternalHref(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 const CustomDropdown = ({ value, options, onChange, minWidth = "sm:w-40" }) => {
   const [isOpen, setIsOpen] = useState(false);
   const selectedOption = options.find((opt) => opt.value === value);
@@ -157,7 +176,9 @@ export default function DraftsTab({
 
             if (!draftId) {
               const targetId = league.sleeper_id || league.id;
-              const lgRes = await fetch(`https://api.sleeper.app/v1/league/${targetId}`);
+              const lgRes = await fetch(
+                `https://api.sleeper.app/v1/league/${encodeURIComponent(targetId)}`
+              );
               if (lgRes.ok) {
                 const lgData = await lgRes.json();
                 if (lgData) {
@@ -169,7 +190,9 @@ export default function DraftsTab({
 
             let draftStatus = '';
             if (draftId) {
-              const drRes = await fetch(`https://api.sleeper.app/v1/draft/${draftId}`);
+              const drRes = await fetch(
+                `https://api.sleeper.app/v1/draft/${encodeURIComponent(draftId)}`
+              );
               if (drRes.ok) {
                 const drData = await drRes.json();
                 if (drData && drData.status) {
@@ -182,7 +205,7 @@ export default function DraftsTab({
               status: (draftStatus || leagueStatus).toLowerCase(),
               draft_id: draftId,
             };
-          } catch (e) {
+          } catch {
             console.warn(`Could not fetch Sleeper status for ${league.id}`);
           }
         })
@@ -222,7 +245,9 @@ export default function DraftsTab({
       try {
         let userId = sleeperIdentifier;
         if (isNaN(userId)) {
-          const uRes = await fetch(`https://api.sleeper.app/v1/user/${sleeperIdentifier}`);
+          const uRes = await fetch(
+            `https://api.sleeper.app/v1/user/${encodeURIComponent(sleeperIdentifier)}`
+          );
           if (uRes.ok) {
             const uData = await uRes.json();
             userId = uData.user_id;
@@ -231,7 +256,9 @@ export default function DraftsTab({
 
         if (!userId) return;
 
-        const res = await fetch(`https://api.sleeper.app/v1/user/${userId}/leagues/nfl/2026`);
+        const res = await fetch(
+          `https://api.sleeper.app/v1/user/${encodeURIComponent(userId)}/leagues/nfl/2026`
+        );
         if (res.ok) {
           const userLeagues = await res.json();
           const leagueIdSet = new Set(userLeagues.map((l) => String(l.league_id)));
@@ -568,7 +595,7 @@ export default function DraftsTab({
                   onClick={handlePurchaseExtraEntry}
                   className="shrink-0 w-full sm:w-auto bg-teal-600 hover:bg-teal-500 transition-colors text-white text-xs font-black uppercase tracking-widest px-6 py-3.5 rounded-xl flex items-center justify-center gap-2 shadow-lg hover:-translate-y-0.5"
                 >
-                  <Ticket size={16} /> Buy More Tickets
+                  <Ticket size={16} /> Buy More Online Tickets
                 </button>
               </div>
             </div>
@@ -715,11 +742,12 @@ export default function DraftsTab({
                     );
                   }
 
-                  const targetInviteLink =
+                  const rawInviteCandidate =
                     league.invite_link ||
                     league.inviteLink ||
                     league.sleeper_invite_link ||
                     league.invite;
+                  const safeInviteLink = sanitizeExternalHref(rawInviteCandidate);
 
                   return (
                     <div
@@ -750,7 +778,10 @@ export default function DraftsTab({
                       <div className="shrink-0 w-full sm:w-auto mt-2 sm:mt-0">
                         {isJoined ? (
                           <a
-                            href={targetInviteLink || `https://sleeper.com/leagues/${league.id}`}
+                            href={
+                              safeInviteLink ||
+                              `https://sleeper.com/leagues/${encodeURIComponent(league.id)}`
+                            }
                             target="_blank"
                             rel="noopener noreferrer"
                             className="w-full sm:w-auto px-6 bg-transparent hover:bg-gray-800 text-green-500 font-black uppercase tracking-widest text-xs py-3 rounded-xl border border-green-900/50 transition-colors flex items-center justify-center gap-2"
@@ -759,7 +790,7 @@ export default function DraftsTab({
                           </a>
                         ) : isFull && activeDraftId ? (
                           <a
-                            href={`https://sleeper.com/draft/nfl/${activeDraftId}`}
+                            href={`https://sleeper.com/draft/nfl/${encodeURIComponent(activeDraftId)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className={`w-full sm:w-auto px-6 bg-transparent hover:bg-gray-800 font-black uppercase tracking-widest text-xs py-3 rounded-xl border transition-colors flex items-center justify-center gap-2 ${
@@ -826,6 +857,7 @@ export default function DraftsTab({
                 const dCap = Number(ev.drafter_capacity || 0);
                 const dSold = Number(ev.drafter_sold || 0);
                 const dRem = dCap > 0 ? Math.max(0, dCap - dSold) : null;
+                const safeExternalUrl = sanitizeExternalHref(ev.external_url);
 
                 return (
                   <div
@@ -1002,9 +1034,9 @@ export default function DraftsTab({
                             <Ticket size={15} /> Get Event Tickets
                           </div>
                         </button>
-                      ) : isOpen && ev.ticket_source === 'external' && ev.external_url ? (
+                      ) : isOpen && ev.ticket_source === 'external' && safeExternalUrl ? (
                         <a
-                          href={ev.external_url}
+                          href={safeExternalUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="w-full relative group p-[2px] rounded-xl bg-gradient-to-r from-teal-400 to-[#1b75bb] shadow-lg transition-transform hover:-translate-y-0.5 block"

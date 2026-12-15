@@ -1,5 +1,20 @@
 import React from 'react';
-import { X, ShoppingCart, Minus, Plus, HeartHandshake, Loader2 } from 'lucide-react';
+import Link from 'next/link';
+import {
+  X,
+  ShoppingCart,
+  Minus,
+  Plus,
+  HeartHandshake,
+  Loader2,
+  MapPin,
+  ArrowRight,
+} from 'lucide-react';
+
+function isCleanDnoHost() {
+  if (typeof window === 'undefined') return false;
+  return window.location.hostname.toLowerCase().includes('draftnightout.com');
+}
 
 export default function PurchaseModal({
   setShowPurchaseModal,
@@ -14,11 +29,22 @@ export default function PurchaseModal({
   setIsAnonymous,
   executeStripeCheckout
 }) {
+  const cleanHost = isCleanDnoHost();
+  const liveEventsPath = cleanHost ? '/?tab=drafts&view=live' : '/dno?tab=drafts&view=live';
+  const agreementPath = cleanHost ? '/agreement' : '/dno/agreement';
+
+  const handleCloseModal = () => {
+    setShowPurchaseModal(false);
+    setPurchaseQuantity(1);
+    setDonationAmount(0);
+    setIsAnonymous(false);
+  };
+
   return (
     <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-200 overflow-y-auto">
       <div className="bg-[#151515] p-8 rounded-3xl border border-gray-800 text-center text-white shadow-2xl w-full max-w-md relative overflow-hidden my-auto">
         <button 
-          onClick={() => { setShowPurchaseModal(false); setPurchaseQuantity(1); setDonationAmount(0); setIsAnonymous(false); }} 
+          onClick={handleCloseModal} 
           className="absolute top-4 right-4 text-gray-500 hover:text-white transition-colors p-2"
           disabled={isProcessing}
         >
@@ -29,12 +55,44 @@ export default function PurchaseModal({
           <ShoppingCart size={24} />
         </div>
 
-        <h3 className="text-2xl font-black uppercase italic mb-2 tracking-tighter">Get Draft Tickets</h3>
+        <h3 className="text-2xl font-black uppercase italic mb-1 tracking-tighter">
+          Get Online Draft Tickets
+        </h3>
+        <p className="text-xs text-gray-400 mb-4">
+          Valid for online Sleeper divisions drafted from home
+        </p>
+
+        {/* Redirect Callout to Live Event Tickets */}
+        <Link
+          href={liveEventsPath}
+          onClick={handleCloseModal}
+          className={`w-full mb-3 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 hover:border-amber-500/60 rounded-xl p-3 flex items-center justify-between gap-3 text-left transition-all group ${
+            isProcessing ? 'pointer-events-none opacity-50' : ''
+          }`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-lg bg-amber-500/20 text-[#f5a623] flex items-center justify-center shrink-0">
+              <MapPin size={18} />
+            </div>
+            <div className="min-w-0">
+              <span className="block text-[11px] font-black uppercase tracking-wider text-[#f5a623]">
+                Attending a Live Event in Person?
+              </span>
+              <span className="block text-[11px] text-gray-300 font-medium">
+                View Live Event tickets &amp; spectator passes
+              </span>
+            </div>
+          </div>
+          <ArrowRight
+            size={16}
+            className="text-[#f5a623] shrink-0 group-hover:translate-x-1 transition-transform"
+          />
+        </Link>
         
-        <div className="flex flex-col gap-3 mt-4">
+        <div className="flex flex-col gap-3">
           <div className="bg-[#111] border border-[#1b75bb]/30 p-4 rounded-xl text-left mb-2 shadow-inner">
             <p className="text-sm text-gray-300 leading-relaxed">
-              <strong className="text-white block mb-1">Standard Entry</strong> 
+              <strong className="text-white block mb-1">Online Division Entry</strong> 
               Each ticket is $22 ($4 goes directly to charity).
             </p>
             {ticketCount <= 0 && userJoinedCount === 0 && (
@@ -97,8 +155,8 @@ export default function PurchaseModal({
           <div className="my-3 text-left">
             <p className="text-[11px] text-gray-500 leading-tight">
               By proceeding to checkout, you agree to our{' '}
-              <a href="/rules" target="_blank" rel="noopener noreferrer" className="text-[#1b75bb] underline hover:text-white">
-                Official Contest Rules & Terms
+              <a href={agreementPath} target="_blank" rel="noopener noreferrer" className="text-[#1b75bb] underline hover:text-white">
+                Official Contest Rules &amp; Terms
               </a>. First-time buyers receive a 30-day free trial of FSAN Pro+, which automatically renews at $7.99/mo thereafter. Cancel anytime in account settings.
             </p>
           </div>

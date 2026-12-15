@@ -1,6 +1,16 @@
 import React from 'react';
 import { Ticket, Link2, Edit3, CheckCircle2, Loader2, X } from 'lucide-react';
 
+const DEFAULT_SLEEPER_AVATAR = 'https://sleepercdn.com/images/v2/icons/player_default.webp';
+const SAFE_AVATAR_ID = /^[a-zA-Z0-9_-]+$/;
+
+function getSleeperAvatarUrl(avatarId) {
+  if (typeof avatarId === 'string' && SAFE_AVATAR_ID.test(avatarId)) {
+    return `https://sleepercdn.com/avatars/thumbs/${avatarId}`;
+  }
+  return DEFAULT_SLEEPER_AVATAR;
+}
+
 export default function DashboardHero({
   session,
   ticketCount,
@@ -25,11 +35,13 @@ export default function DashboardHero({
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         
-        {/* Ticket Balance Card */}
+        {/* Online Ticket Balance Card */}
         <div className="bg-[#151515] border border-gray-800 rounded-3xl p-6 md:p-8 flex items-center justify-between shadow-lg relative overflow-hidden min-h-[160px]">
           <div className="absolute top-0 right-0 w-32 h-32 bg-[#1b75bb] opacity-5 blur-[50px] rounded-full pointer-events-none"></div>
           <div>
-            <p className="text-gray-400 font-bold uppercase tracking-widest text-xs mb-2">Available Draft Tickets</p>
+            <p className="text-gray-400 font-bold uppercase tracking-widest text-xs mb-2">
+              Available Online Draft Tickets
+            </p>
             <div className="flex items-end gap-3">
               <span className="text-5xl font-black text-white leading-none">{ticketCount}</span>
               <span className="text-gray-500 font-medium mb-1">Tickets</span>
@@ -45,7 +57,7 @@ export default function DashboardHero({
               className="relative group p-[2px] rounded-xl bg-gradient-to-r from-[#f5a623] to-[#c30b16] shadow-[0_0_15px_rgba(245,166,35,0.2)] transition-transform hover:-translate-y-0.5"
             >
               <div className="bg-[#151515] group-hover:bg-transparent transition-colors rounded-[10px] px-4 py-2 flex items-center justify-center text-white font-black uppercase tracking-widest text-[10px] md:text-xs whitespace-nowrap">
-                Buy More Tickets
+                Buy More Online Tickets
               </div>
             </button>
           </div>
@@ -72,10 +84,10 @@ export default function DashboardHero({
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-11 h-11 rounded-full bg-zinc-900 border-2 border-[#1b75bb] overflow-hidden shrink-0 shadow-md">
                   <img 
-                    src={syncedSleeperUser.avatar ? `https://sleepercdn.com/avatars/thumbs/${syncedSleeperUser.avatar}` : 'https://sleepercdn.com/images/v2/icons/player_default.webp'} 
+                    src={getSleeperAvatarUrl(syncedSleeperUser.avatar)} 
                     alt="" 
                     className="w-full h-full object-cover"
-                    onError={(e) => { e.target.src = 'https://sleepercdn.com/images/v2/icons/player_default.webp'; }}
+                    onError={(e) => { e.target.src = DEFAULT_SLEEPER_AVATAR; }}
                   />
                 </div>
                 <div className="min-w-0">
@@ -122,10 +134,10 @@ export default function DashboardHero({
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-9 h-9 rounded-full bg-zinc-900 border border-[#1b75bb] overflow-hidden shrink-0">
                       <img 
-                        src={livePreviewUser.avatar ? `https://sleepercdn.com/avatars/thumbs/${livePreviewUser.avatar}` : 'https://sleepercdn.com/images/v2/icons/player_default.webp'} 
+                        src={getSleeperAvatarUrl(livePreviewUser.avatar)} 
                         alt="" 
                         className="w-full h-full object-cover"
-                        onError={(e) => { e.target.src = 'https://sleepercdn.com/images/v2/icons/player_default.webp'; }}
+                        onError={(e) => { e.target.src = DEFAULT_SLEEPER_AVATAR; }}
                       />
                     </div>
                     <div className="min-w-0">
